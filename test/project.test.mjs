@@ -1,7 +1,7 @@
 // What counts as a project folder (cwd for run), .toolsrc parsing, proxy rules.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DIST, makeProject, put, setupHome } from "./helpers.mjs";
 
@@ -120,5 +120,28 @@ test("colimaHome: COLIMA_HOME wins; else ~/.config/colima when it has the defaul
   } finally {
     if (saved === undefined) delete process.env.COLIMA_HOME;
     else process.env.COLIMA_HOME = saved;
+  }
+});
+
+test("dockerConfig: DOCKER_CONFIG wins; else ~/.config/docker when it has config.json", async () => {
+  // Codex starts toolshelf without the shell's DOCKER_CONFIG; docker then used
+  // the default context and docker mode said "Docker isn't running" (2026-11-27).
+  const { dockerConfig, cliEnv } = await import(`${DIST}/paths.js`);
+  const saved = process.env.DOCKER_CONFIG;
+  try {
+    delete process.env.DOCKER_CONFIG;
+    assert.equal(dockerConfig(), undefined, "no docker config anywhere");
+    mkdirSync(join(home, ".config", "docker"), { recursive: true });
+    writeFileSync(join(home, ".config", "docker", "config.json"), '{"currentContext":"colima"}');
+    assert.equal(dockerConfig(), join(home, ".config", "docker"));
+    assert.equal(cliEnv().DOCKER_CONFIG, join(home, ".config", "docker"));
+    mkdirSync(join(home, ".docker"), { recursive: true });
+    writeFileSync(join(home, ".docker", "config.json"), "{}");
+    assert.equal(dockerConfig(), undefined, "~/.docker/config.json exists: docker's default is right");
+    process.env.DOCKER_CONFIG = "/somewhere/else";
+    assert.equal(cliEnv().DOCKER_CONFIG, "/somewhere/else");
+  } finally {
+    if (saved === undefined) delete process.env.DOCKER_CONFIG;
+    else process.env.DOCKER_CONFIG = saved;
   }
 });

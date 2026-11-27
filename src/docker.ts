@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { findTool, resolveVersion, PINNED_IMAGE, type Manifest } from "./components.js";
-import { CACHE_ROOT, STATE_ROOT } from "./paths.js";
+import { CACHE_ROOT, STATE_ROOT, cliEnv } from "./paths.js";
 import {
   RunError,
   endExec,
@@ -50,7 +50,7 @@ function dockerBin(): string {
 }
 
 async function docker(args: string[], timeoutMs = 30_000): Promise<string> {
-  const { stdout } = await execFileAsync(dockerBin(), args, { timeout: timeoutMs });
+  const { stdout } = await execFileAsync(dockerBin(), args, { timeout: timeoutMs, env: cliEnv() });
   return stdout.trim();
 }
 
@@ -210,7 +210,7 @@ export async function runDocker(m: Manifest, req: DockerRunRequest): Promise<Run
     const r = await span.within("docker.exec", async (s) => {
       const r = await execLogged(dockerBin(), args, {
         cwd: project,
-        env: process.env as Record<string, string>,
+        env: cliEnv(),
         timeoutSec: req.timeoutSec,
         tailChars: req.tailChars,
         logPath,

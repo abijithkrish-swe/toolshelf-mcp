@@ -48,4 +48,33 @@ export function colimaHome(): string | undefined {
     : undefined;
 }
 
+/**
+ * The docker CLI's config folder, for the same reason: zsh exports
+ * DOCKER_CONFIG=~/.config/docker, which holds `currentContext: colima`.
+ * Without it the CLI reads ~/.docker, falls back to the default context
+ * (/var/run/docker.sock) and `docker info` fails although Colima runs.
+ * Codex starts MCP servers with only a few variables, so this happened there.
+ */
+export function dockerConfig(): string | undefined {
+  if (process.env.DOCKER_CONFIG) return process.env.DOCKER_CONFIG;
+  const home = process.env.HOME || homedir();
+  const xdgDocker = join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "docker");
+  return existsSync(join(xdgDocker, "config.json")) && !existsSync(join(home, ".docker", "config.json"))
+    ? xdgDocker
+    : undefined;
+}
+
+/** process.env plus PATH (Homebrew), COLIMA_HOME and DOCKER_CONFIG when the app didn't pass them. */
+export function cliEnv(): Record<string, string> {
+  const PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean).join(":");
+  const colima = colimaHome();
+  const dockerCfg = dockerConfig();
+  return {
+    ...(process.env as Record<string, string>),
+    PATH,
+    ...(colima ? { COLIMA_HOME: colima } : {}),
+    ...(dockerCfg ? { DOCKER_CONFIG: dockerCfg } : {}),
+  };
+}
+
 export { HOME };
