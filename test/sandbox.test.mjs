@@ -3,7 +3,8 @@
 // Skipped when already inside a toolshelf sandbox, where sandbox-exec can't nest.
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { DIST, IN_SANDBOX, makeProject, put, setupHome } from "./helpers.mjs";
@@ -167,4 +168,32 @@ test("output is cut to the last tailChars, starting at a whole line", { skip }, 
 test("refuses unapproved tools and non-projects before running anything", { skip }, async () => {
   await assert.rejects(run("true", { tools: { fake: "3.0" } }), /not approved/);
   await assert.rejects(run("true", { cwd: env.home }), /must be a project folder/);
+});
+
+test("Flutter: only its stamp and lock files in bin/cache are writable (2026-12-03)", async (t) => {
+  // flutter's launcher rewrites bin/cache/engine.stamp + engine.realm on every
+  // run and aborts (set -e) when it can't; the engine artifacts stay read-only.
+  const root = join(env.home, "Components", "Flutter", "9.9.9");
+  assert.deepEqual(s.sdkStampWrites({}), [], "no FLUTTER_ROOT, no extra writes");
+  const [rx] = s.sdkStampWrites({ FLUTTER_ROOT: root });
+  const re = new RegExp(rx);
+  for (const f of ["engine.stamp", "engine.stamp.tmp.4242", "engine.realm", "lockfile", ".upgrade_lock"]) {
+    assert.ok(re.test(`${root}/bin/cache/${f}`), f);
+  }
+  for (const f of ["dart-sdk/bin/dart", "engine.stamp.x", "artifacts/engine/x"]) {
+    assert.ok(!re.test(`${root}/bin/cache/${f}`), `not ${f}`);
+  }
+  assert.match(s.buildProfile(project, [rx]), /\(regex #"\^.*Flutter\/9\\\.9\\\.9\/bin\/cache\//);
+
+  if (skip) return t.skip(skip);
+  const cache = join(root, "bin", "cache");
+  put(join(cache, "engine.stamp"), "old\n");
+  put(join(cache, "dart-sdk", "VERSION"), "3\n");
+  const profile = join(env.home, "flutter.sb");
+  writeFileSync(profile, s.buildProfile(project, [rx]));
+  const sh = (cmd) => spawnSync("/usr/bin/sandbox-exec", ["-f", profile, "/bin/sh", "-c", cmd]).status;
+  assert.equal(sh(`echo new > "${cache}/engine.stamp.tmp.1" && mv "${cache}/engine.stamp.tmp.1" "${cache}/engine.stamp"`), 0);
+  assert.equal(readFileSync(join(cache, "engine.stamp"), "utf-8"), "new\n");
+  assert.notEqual(sh(`echo x > "${cache}/dart-sdk/VERSION"`), 0, "SDK files stay read-only");
+  assert.notEqual(sh(`echo x > "${cache}/other"`), 0, "other bin/cache files stay read-only");
 });
