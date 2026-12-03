@@ -159,6 +159,7 @@ function prepareCaches(m: Manifest, proxy: Proxy) {
     gocache: join(CACHE_ROOT, "go-build"),
     pip: join(CACHE_ROOT, "pip"),
     pnpm: join(CACHE_ROOT, "pnpm"),
+    pub: join(CACHE_ROOT, "pub"),
     tmp: join(CACHE_ROOT, "tmp"),
   };
   for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
@@ -278,6 +279,12 @@ function buildEnv(
     // pip's default cache is in ~/Library, which the sandbox can't read or write
     PIP_CACHE_DIR: caches.pip,
     PIP_DISABLE_PIP_VERSION_CHECK: "1",
+    // Dart/Flutter: packages in the sandbox cache, not ~/.pub-cache; no analytics
+    // (they'd write ~/.dart-tool and ~/.flutter, outside the sandbox), and no
+    // "a new version is available" check against the network.
+    PUB_CACHE: caches.pub,
+    FLUTTER_SUPPRESS_ANALYTICS: "true",
+    DART_SUPPRESS_ANALYTICS: "true",
     TOOLSHELF_SANDBOX: "1",
   };
   for (const [k, v] of comp.vars) env[k] = v;

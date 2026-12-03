@@ -16,6 +16,7 @@ const KEY_TO_TOOL: Record<string, string> = {
   PROTOBUF: "protobuf",
   REDIS: "redis",
   RUST: "rust",
+  FLUTTER: "flutter",
   MYSQL_DEFAULT_VER: "mysql",
 };
 
