@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -75,6 +76,26 @@ const SECRET_PATHS = [
   ".local/share/gradle/gradle.properties", ".local/share/cargo/credentials.toml",
   ".zshcache", ".zsh_history", ".bash_history", "Library",
 ];
+
+/**
+ * Android Studio's SDK (platforms, build-tools, ndk/<ver>). Sandboxed runs may
+ * read it (only it, in ~/Library); it stays managed by Android Studio.
+ */
+export const ANDROID_SDK = process.env.TOOLSHELF_ANDROID_SDK || join(HOME, "Library", "Android", "sdk");
+
+/** ANDROID_HOME / ANDROID_SDK_ROOT / ANDROID_NDK_HOME (newest ndk/<ver>), when the SDK exists. */
+export function androidEnv(sdk = ANDROID_SDK): Record<string, string> {
+  if (!existsSync(sdk)) return {};
+  const env: Record<string, string> = { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk };
+  const ndkDir = join(sdk, "ndk");
+  if (existsSync(ndkDir)) {
+    const vers = readdirSync(ndkDir)
+      .filter((v) => /^\d+(\.\d+)*$/.test(v))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    if (vers.length) env.ANDROID_NDK_HOME = join(ndkDir, vers[0]);
+  }
+  return env;
+}
 
 // ---------------------------------------------------------------------------
 // Project dir
@@ -285,6 +306,7 @@ function buildEnv(
     PUB_CACHE: caches.pub,
     FLUTTER_SUPPRESS_ANALYTICS: "true",
     DART_SUPPRESS_ANALYTICS: "true",
+    ...androidEnv(),
     TOOLSHELF_SANDBOX: "1",
   };
   for (const [k, v] of comp.vars) env[k] = v;
@@ -337,6 +359,10 @@ export function buildProfile(project: string, extraWriteRegexes: string[] = []):
 ; Reads: never credentials, shell history or private app data
 (deny file-read*
 ${secrets.map((p) => `  (subpath ${sbq(p)})`).join("\n")})
+
+; ...except the Android SDK (Android Studio keeps it in ~/Library), read-only,
+; for cargo-ndk and Android Gradle/Flutter builds. Later rules win.
+(allow file-read* (subpath ${sbq(ANDROID_SDK)}))
 
 ; Network: localhost only — the zero-trust proxy and local test servers.
 ; No DNS, no direct internet, no unix sockets (e.g. the Docker socket).

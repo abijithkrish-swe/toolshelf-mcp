@@ -170,6 +170,32 @@ test("refuses unapproved tools and non-projects before running anything", { skip
   await assert.rejects(run("true", { cwd: env.home }), /must be a project folder/);
 });
 
+test("Android SDK: env points at it (newest NDK); the profile reads it, not the rest of ~/Library", async (t) => {
+  const sdk = join(env.home, "Library", "Android", "sdk");
+  assert.deepEqual(s.androidEnv(join(env.home, "nope")), {}, "no SDK, no vars");
+  put(join(sdk, "ndk", "27.0.12077973", "source.properties"), "x\n");
+  put(join(sdk, "ndk", "28.2.13676358", "source.properties"), "x\n");
+  put(join(sdk, "ndk", "notes.txt"), "x\n");
+  assert.deepEqual(s.androidEnv(sdk), {
+    ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, ANDROID_NDK_HOME: join(sdk, "ndk", "28.2.13676358"),
+  });
+  const profile = s.buildProfile(project);
+  assert.ok(profile.indexOf(`(allow file-read* (subpath "${s.ANDROID_SDK}"))`) > profile.indexOf("(deny file-read*"),
+    "the SDK exception comes after the ~/Library deny (later rules win)");
+
+  assert.ok(s.ANDROID_SDK.startsWith(env.home + "/"), "ANDROID_SDK must be inside the test home");
+  if (skip) return t.skip(skip);
+  // s.ANDROID_SDK is fixed at import (the test home's Library/Android/sdk)
+  put(join(s.ANDROID_SDK, "platforms", "android-36", "android.jar"), "JAR\n");
+  put(join(env.home, "Library", "Keychains", "login.keychain-db"), "SECRET\n");
+  const sb = join(env.home, "android.sb");
+  writeFileSync(sb, profile);
+  const cat = (f) => spawnSync("/usr/bin/sandbox-exec", ["-f", sb, "/bin/cat", f], { encoding: "utf-8" });
+  assert.equal(cat(join(s.ANDROID_SDK, "platforms", "android-36", "android.jar")).stdout, "JAR\n");
+  assert.notEqual(cat(join(env.home, "Library", "Keychains", "login.keychain-db")).status, 0, "rest of ~/Library stays unreadable");
+  assert.notEqual(spawnSync("/usr/bin/sandbox-exec", ["-f", sb, "/bin/sh", "-c", `echo x > "${s.ANDROID_SDK}/w"`]).status, 0, "SDK is read-only");
+});
+
 test("Flutter: only its stamp and lock files in bin/cache are writable (2026-12-03)", async (t) => {
   // flutter's launcher rewrites bin/cache/engine.stamp + engine.realm on every
   // run and aborts (set -e) when it can't; the engine artifacts stay read-only.
