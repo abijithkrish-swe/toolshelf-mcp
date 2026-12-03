@@ -181,6 +181,7 @@ function prepareCaches(m: Manifest, proxy: Proxy) {
     pip: join(CACHE_ROOT, "pip"),
     pnpm: join(CACHE_ROOT, "pnpm"),
     pub: join(CACHE_ROOT, "pub"),
+    flutterConfig: join(CACHE_ROOT, "flutter-config"),
     tmp: join(CACHE_ROOT, "tmp"),
   };
   for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
@@ -310,6 +311,10 @@ function buildEnv(
     TOOLSHELF_SANDBOX: "1",
   };
   for (const [k, v] of comp.vars) env[k] = v;
+  // Flutter keeps its settings and tool state in $XDG_CONFIG_HOME (default
+  // ~/.config/flutter, which the sandbox can't write) and exits when it can't
+  // create it. Only for Flutter runs, so git & co. elsewhere keep ~/.config.
+  if (env.FLUTTER_ROOT) env.XDG_CONFIG_HOME = caches.flutterConfig;
   return { env, selected: comp.selected };
 }
 

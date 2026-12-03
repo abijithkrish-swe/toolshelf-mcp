@@ -201,6 +201,9 @@ test("Flutter: only its stamp and lock files in bin/cache are writable (2026-12-
   // run and aborts (set -e) when it can't; the engine artifacts stay read-only.
   const root = join(env.home, "Components", "Flutter", "9.9.9");
   assert.deepEqual(s.sdkStampWrites({}), [], "no FLUTTER_ROOT, no extra writes");
+  const src = readFileSync(join(DIST, "sandbox.js"), "utf-8");
+  assert.match(src, /if \(env\.FLUTTER_ROOT\)\s*env\.XDG_CONFIG_HOME = caches\.flutterConfig/,
+    "Flutter runs get a writable XDG_CONFIG_HOME (it exits when ~/.config/flutter can't be created)");
   const [rx] = s.sdkStampWrites({ FLUTTER_ROOT: root });
   const re = new RegExp(rx);
   for (const f of ["engine.stamp", "engine.stamp.tmp.4242", "engine.realm", "lockfile", ".upgrade_lock"]) {
