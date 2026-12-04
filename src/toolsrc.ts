@@ -17,6 +17,9 @@ const KEY_TO_TOOL: Record<string, string> = {
   REDIS: "redis",
   RUST: "rust",
   FLUTTER: "flutter",
+  CARGO_NDK: "cargo-ndk",
+  PNPM: "pnpm",
+  AGENT_BROWSER: "agent-browser",
   MYSQL_DEFAULT_VER: "mysql",
 };
 
@@ -27,6 +30,8 @@ export interface Toolsrc {
   path: string;
   /** component → version (empty values are skipped, like toolup) */
   tools: Record<string, string>;
+  /** ANDROID_NDK=: an NDK version in Android Studio's SDK (not a component) */
+  androidNdk?: string;
   /** directives that only `toolup` applies */
   shellOnly: string[];
   unknown: string[];
@@ -45,6 +50,8 @@ export function readToolsrc(dir: string): Toolsrc | undefined {
     const tool = KEY_TO_TOOL[key];
     if (tool) {
       if (val) result.tools[tool] = val;
+    } else if (key === "ANDROID_NDK") {
+      if (val) result.androidNdk = val;
     } else if (SHELL_ONLY.has(key)) {
       result.shellOnly.push(key);
     } else {

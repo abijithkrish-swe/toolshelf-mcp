@@ -88,6 +88,27 @@ test(".toolsrc: tool keys, empty values skipped, shell-only and unknown keys", (
   assert.equal(readToolsrc(makeProject(home, "norc")), undefined);
 });
 
+test(".toolsrc: CARGO_NDK / PNPM / AGENT_BROWSER are components; ANDROID_NDK is its own field", () => {
+  const p = makeProject(home, "rc-android");
+  put(join(p, ".toolsrc"), ["RUST=1.99", "CARGO_NDK=4.1", "PNPM=12", "AGENT_BROWSER=0.45", "ANDROID_NDK=28.2", ""].join("\n"));
+  const rc = readToolsrc(p);
+  assert.deepEqual(rc.tools, { rust: "1.99", "cargo-ndk": "4.1", pnpm: "12", "agent-browser": "0.45" });
+  assert.equal(rc.androidNdk, "28.2");
+  assert.deepEqual(rc.unknown, []);
+});
+
+test("androidEnv: ANDROID_NDK picks an installed NDK by exact or segment prefix", () => {
+  const sdk = join(home, "android-sdk-pick");
+  for (const v of ["27.0.12077973", "28.2.13676358", "28.10.1"]) put(join(sdk, "ndk", v, "source.properties"), "x\n");
+  assert.equal(s.androidEnv(sdk).ANDROID_NDK_HOME, join(sdk, "ndk", "28.10.1"), "default: newest (numeric order)");
+  assert.equal(s.androidEnv(sdk, "27").ANDROID_NDK_HOME, join(sdk, "ndk", "27.0.12077973"));
+  assert.equal(s.androidEnv(sdk, "28.2").ANDROID_NDK_HOME, join(sdk, "ndk", "28.2.13676358"));
+  assert.equal(s.androidEnv(sdk, "28.2.13676358").ANDROID_HOME, sdk);
+  assert.throws(() => s.androidEnv(sdk, "28"), /ambiguous.*28\.10\.1, 28\.2\.13676358, 27\.0\.12077973/);
+  assert.throws(() => s.androidEnv(sdk, "28.1"), /not installed/, "28.1 is not a prefix of 28.10.1");
+  assert.throws(() => s.androidEnv(sdk, "29"), /not installed/);
+});
+
 test("proxy must be on localhost", () => {
   const saved = process.env.TOOLSHELF_PROXY;
   try {

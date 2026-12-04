@@ -22,7 +22,7 @@ import {
 } from "./components.js";
 import { loadBlocklist, matchBlocklist, recordBlocked } from "./blocklist.js";
 import { readToolsrc } from "./toolsrc.js";
-import { DEFAULT_TAIL_KB, runSandboxed, sandboxDenied, validateProject } from "./sandbox.js";
+import { ANDROID_SDK, DEFAULT_TAIL_KB, androidEnv, runSandboxed, sandboxDenied, validateProject } from "./sandbox.js";
 import { runDocker } from "./docker.js";
 import { execAttrs } from "./sandbox.js";
 import { REQUESTS_PATH, cliEnv } from "./paths.js";
@@ -183,6 +183,10 @@ server.tool(
       const env = envFor(m, rc.tools);
       const exports = env.vars.map(([k, v]) => `export ${k}=${shq(v)}`);
       if (env.path.length) exports.push(`export PATH=${shq(env.path.join(":"))}:"$PATH"`);
+      // ANDROID_NDK= picks an NDK in Android Studio's SDK (run applies it too)
+      if (rc.androidNdk) {
+        for (const [k, v] of Object.entries(androidEnv(ANDROID_SDK, rc.androidNdk))) exports.push(`export ${k}=${shq(v)}`);
+      }
       const notes = [
         rc.shellOnly.length && `# not applied (shell-only, run toolup yourself): ${rc.shellOnly.join(", ")}`,
         rc.unknown.length && `# unknown keys ignored: ${rc.unknown.join(", ")}`,

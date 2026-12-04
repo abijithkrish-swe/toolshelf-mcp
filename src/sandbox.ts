@@ -16,6 +16,7 @@ import { join, relative, sep } from "node:path";
 import { envFor, findTool, locate, versionsOf, type Manifest } from "./components.js";
 import { CACHE_ROOT, HOME, STATE_ROOT } from "./paths.js";
 import { Span, type Attrs } from "./telemetry.js";
+import { readToolsrc } from "./toolsrc.js";
 
 // ---------------------------------------------------------------------------
 // Sandbox mode for `run`: macOS sandbox-exec with a generated profile.
@@ -83,17 +84,36 @@ const SECRET_PATHS = [
  */
 export const ANDROID_SDK = process.env.TOOLSHELF_ANDROID_SDK || join(HOME, "Library", "Android", "sdk");
 
-/** ANDROID_HOME / ANDROID_SDK_ROOT / ANDROID_NDK_HOME (newest ndk/<ver>), when the SDK exists. */
-export function androidEnv(sdk = ANDROID_SDK): Record<string, string> {
+/** NDK versions installed by Android Studio (ndk/<ver>), newest first. */
+export function ndkVersions(sdk = ANDROID_SDK): string[] {
+  const ndkDir = join(sdk, "ndk");
+  if (!existsSync(ndkDir)) return [];
+  return readdirSync(ndkDir)
+    .filter((v) => /^\d+(\.\d+)*$/.test(v))
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+}
+
+/**
+ * ANDROID_HOME / ANDROID_SDK_ROOT / ANDROID_NDK_HOME, when the SDK exists.
+ * The NDK is the newest, or `want` from a project's .toolsrc ANDROID_NDK=:
+ * exact, or a unique prefix on a segment boundary (28 → 28.2.13676358), the
+ * same rule as component versions and the zsh use_android_ndk.
+ */
+export function androidEnv(sdk = ANDROID_SDK, want = ""): Record<string, string> {
+  const vers = ndkVersions(sdk);
+  if (want) {
+    const hits = vers.includes(want) ? [want] : vers.filter((v) => v.startsWith(want + "."));
+    if (hits.length !== 1) {
+      throw new RunError(
+        `ANDROID_NDK=${want} in .toolsrc ${hits.length ? "is ambiguous" : "is not installed"}; ` +
+          `installed NDKs: ${vers.join(", ") || "none"} (add NDKs in Android Studio's SDK Manager)`,
+      );
+    }
+    return { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, ANDROID_NDK_HOME: join(sdk, "ndk", hits[0]) };
+  }
   if (!existsSync(sdk)) return {};
   const env: Record<string, string> = { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk };
-  const ndkDir = join(sdk, "ndk");
-  if (existsSync(ndkDir)) {
-    const vers = readdirSync(ndkDir)
-      .filter((v) => /^\d+(\.\d+)*$/.test(v))
-      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-    if (vers.length) env.ANDROID_NDK_HOME = join(ndkDir, vers[0]);
-  }
+  if (vers.length) env.ANDROID_NDK_HOME = join(sdk, "ndk", vers[0]);
   return env;
 }
 
@@ -245,6 +265,7 @@ function buildEnv(
   proxy: Proxy,
   caches: ReturnType<typeof prepareCaches>,
   tmp: string,
+  androidNdk = "",
 ) {
   const comp = envFor(m, tools);
   const env: Record<string, string> = {
@@ -307,7 +328,7 @@ function buildEnv(
     PUB_CACHE: caches.pub,
     FLUTTER_SUPPRESS_ANALYTICS: "true",
     DART_SUPPRESS_ANALYTICS: "true",
-    ...androidEnv(),
+    ...androidEnv(ANDROID_SDK, androidNdk),
     TOOLSHELF_SANDBOX: "1",
   };
   for (const [k, v] of comp.vars) env[k] = v;
@@ -507,7 +528,10 @@ export async function runSandboxed(m: Manifest, req: RunRequest): Promise<RunRes
     const proxy = proxyFromEnv();
     const caches = prepareCaches(m, proxy);
     const tmp = mkdtempSync(join(caches.tmp, "run-"));
-    const { env, selected } = buildEnv(m, req.tools, proxy, caches, tmp);
+    // ANDROID_NDK picks an SDK folder, not a component: it applies even when
+    // the agent passes `tools` explicitly.
+    const androidNdk = readToolsrc(project)?.androidNdk ?? "";
+    const { env, selected } = buildEnv(m, req.tools, proxy, caches, tmp, androidNdk);
     const profilePath = join(runsDir(), `${id}.sb`);
     const logPath = join(runsDir(), `${id}.log`);
     writeFileSync(profilePath, buildProfile(project, sdkStampWrites(env)));
