@@ -243,6 +243,28 @@ test("mobile: ~/.android writable for every run; IOS=build/device open only name
   assert.notEqual(run({}, `cat "${X}/DerivedData/x"`), 0, "no IOS=: ~/Library closed");
 });
 
+test("parent folders of opened ~/Library paths may be looked up (stat), not listed", async (t) => {
+  // javac's toRealPath and xcodebuild's saves stat every parent; ~/Library
+  // itself was denied (2026-12-08).
+  const L = join(env.home, "Library");
+  assert.deepEqual(
+    s.parentLookups([join(L, "Android", "sdk"), join(env.home, ".android")], [L, join(env.home, ".ssh")]),
+    [L, join(L, "Android"), join(L, "Android", "sdk")],
+  );
+  const profile = s.buildProfile(project, [], s.iosExtras("build"));
+  assert.match(profile, new RegExp(`\\(allow file-read-metadata[^)]*\\(literal "${L.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\)`));
+
+  if (skip) return t.skip(skip);
+  put(join(L, "Android", "sdk", "platforms", "android-35", "core.jar"), "JAR\n");
+  put(join(L, "Keychains", "secret"), "S\n");
+  const sb = join(env.home, "lookup.sb");
+  writeFileSync(sb, profile);
+  const run = (cmd) => spawnSync("/usr/bin/sandbox-exec", ["-f", sb, "/bin/sh", "-c", cmd], { encoding: "utf-8" });
+  assert.equal(run(`/bin/realpath "${L}/Android/sdk/platforms/android-35/core.jar"`).status, 0, "realpath through ~/Library works");
+  assert.notEqual(run(`/bin/ls "${L}"`).status, 0, "~/Library still can't be listed");
+  assert.notEqual(run(`/bin/cat "${L}/Keychains/secret"`).status, 0, "IOS=build: keychain still closed");
+});
+
 test(".toolsrc IOS= accepts build or device only", () => {
   const p = makeProject(env.home, "rc-ios");
   put(join(p, ".toolsrc"), "IOS=device\n");

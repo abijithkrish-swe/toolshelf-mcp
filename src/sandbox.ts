@@ -11,7 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 
 import { envFor, findTool, locate, versionsOf, type Manifest } from "./components.js";
 import { CACHE_ROOT, HOME, STATE_ROOT } from "./paths.js";
@@ -485,6 +485,27 @@ export function iosExtras(mode: IosAccess): ProfileExtras {
   };
 }
 
+/**
+ * The folders on the way to each opened path inside a denied area, for
+ * file-read-metadata only (stat, not listing). realpath() and Foundation look
+ * up every parent: javac's toRealPath on ~/Library/Android/sdk/... and
+ * xcodebuild saving into ~/Library/Developer/Xcode/DerivedData failed with
+ * "Operation not permitted" on ~/Library itself (2026-12-08).
+ */
+export function parentLookups(paths: string[], denied: string[]): string[] {
+  const out = new Set<string>();
+  for (const p of paths) {
+    for (const d of denied) {
+      if (p !== d && !p.startsWith(d + "/")) continue;
+      for (let cur = p; cur.length >= d.length; cur = dirname(cur)) {
+        out.add(cur);
+        if (cur === d) break;
+      }
+    }
+  }
+  return [...out].sort();
+}
+
 export function buildProfile(project: string, extraWriteRegexes: string[] = [], extras: ProfileExtras = {}): string {
   const secrets = SECRET_PATHS.map((p) => join(HOME, p));
   const extra = [...extraWriteRegexes, ...(extras.writeRegexes ?? [])].map((r) => `\n  (regex #"${r}")`).join("");
@@ -494,6 +515,12 @@ export function buildProfile(project: string, extraWriteRegexes: string[] = [], 
   const extraReads = reads.length
     ? `\n\n; ...and what this run's toolchain needs (Android user dir, .toolsrc IOS=)\n(allow file-read*${reads
         .map((p) => `\n  (subpath ${sbq(p)})`)
+        .join("")})`
+    : "";
+  const lookups = parentLookups([ANDROID_SDK, ...reads], secrets);
+  const lookupRule = lookups.length
+    ? `\n\n; Look up (stat, not list) the folders on the way there: realpath() and\n; Foundation check every parent, e.g. ~/Library itself.\n(allow file-read-metadata${lookups
+        .map((p) => `\n  (literal ${sbq(p)})`)
         .join("")})`
     : "";
   const sockets = (extras.unixSockets ?? [])
@@ -520,7 +547,7 @@ ${secrets.map((p) => `  (subpath ${sbq(p)})`).join("\n")})
 
 ; ...except the Android SDK (Android Studio keeps it in ~/Library), read-only,
 ; for cargo-ndk and Android Gradle/Flutter builds. Later rules win.
-(allow file-read* (subpath ${sbq(ANDROID_SDK)}))${extraReads}
+(allow file-read* (subpath ${sbq(ANDROID_SDK)}))${extraReads}${lookupRule}
 
 ; Network: localhost only — the zero-trust proxy and local test servers.
 ; No DNS, no direct internet, no unix sockets (e.g. the Docker socket),
