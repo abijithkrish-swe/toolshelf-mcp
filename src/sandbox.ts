@@ -395,7 +395,13 @@ export function xcrunCacheWrites(): string[] {
       darwinTmp = null;
     }
   }
-  return darwinTmp ? [`^${rxEscape(darwinTmp.replace(/\/$/, ""))}/xcrun_db-[^/]+$`] : [];
+  if (!darwinTmp) return [];
+  const t = rxEscape(darwinTmp.replace(/\/$/, ""));
+  return [
+    `^${t}/xcrun_db-[^/]+$`,
+    // the JVM's perf-counter files (Gradle, javac): harmless when refused, but noisy
+    `^${t}/hsperfdata_[^/]+(/[^/]+)?$`,
+  ];
 }
 
 /** Extra access for one run, on top of the fixed rules. */
@@ -461,10 +467,18 @@ export function iosExtras(mode: IosAccess): ProfileExtras {
       join(L, "Caches", "com.apple.dt.xcodebuild"),
       ...(userCache ? [userCache] : []),
     ],
+    // In the per-user temp dir only: result bundles, and Foundation's safe-save
+    // folders (it writes a copy under TemporaryItems/NSIRD_<app>_* or
+    // TemporaryDirectory.*, then moves it into place). Without them xcodebuild
+    // and xcdevice "don't have permission to save" in DerivedData (log, 2026-12-08).
     writeRegexes: userTmp
-      ? [`^${rxEscape(userTmp.replace(/\/$/, ""))}/ResultBundle_[^/]*\\.xcresult(/.*)?$`]
+      ? ["ResultBundle_[^/]*\\.xcresult", "TemporaryItems/NSIRD_[^/]+", "TemporaryDirectory\\.[^/]+"].map(
+          (name) => `^${rxEscape(userTmp.replace(/\/$/, ""))}/${name}(/.*)?$`,
+        )
       : [],
     reads: [
+      // Components Xcode downloads itself (Metal toolchain, platforms)
+      join(L, "Developer", "DVTDownloads"),
       join(X, "SDKToSimulatorIndexMapping.plist"),
       join(X, "XcodeToMetalToolchainIndexMapping.plist"),
       join(L, "Preferences", "com.apple.dt.Xcode.plist"),

@@ -213,8 +213,13 @@ test("mobile: ~/.android writable for every run; IOS=build/device open only name
   // only Xcode's result bundles there, never the whole folder.
   const userTmp = realpathSync(spawnSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf-8" }).stdout.trim()).replace(/\/$/, "");
   assert.ok(![...b.writes, ...b.reads].some((p) => userTmp === p || userTmp.startsWith(p + "/")), "temp dir not opened whole");
-  const rb = new RegExp(b.writeRegexes[0]);
+  const rb = { test: (p) => b.writeRegexes.some((r) => new RegExp(r).test(p)) };
   assert.ok(rb.test(`${userTmp}/ResultBundle_2026-07-12_22-40-0012.xcresult/Info.plist`));
+  // Foundation's safe-save folders (from the sandbox log, 2026-12-08)
+  assert.ok(rb.test(`${userTmp}/TemporaryItems/NSIRD_xcodebuild_iPf6Za/LogStoreManifest.plist`));
+  assert.ok(rb.test(`${userTmp}/TemporaryDirectory.Dxj0Bw`));
+  assert.ok(!rb.test(`${userTmp}/TemporaryItems/other-app-file`), "only NSIRD_* folders in TemporaryItems");
+  assert.ok(b.reads.includes(join(env.home, "Library", "Developer", "DVTDownloads")), "Xcode's downloaded components readable");
   assert.ok(!rb.test(`${userTmp}/other-app-file`) && !rb.test(`${userTmp}/x/ResultBundle_a.xcresult`));
   assert.ok(d.reads.includes(join(L, "Keychains")) && d.unixSockets.includes("/private/var/run/usbmuxd"));
   for (const x of [b, d]) {
@@ -279,12 +284,15 @@ test("xcrun: only its xcrun_db-* cache files in the per-user temp dir (2026-12-0
   // cc/ld call xcrun, which caches in DARWIN_USER_TEMP_DIR (not $TMPDIR) and
   // printed "couldn't create cache file" on every iOS/macOS link.
   const rxs = s.xcrunCacheWrites();
-  assert.equal(rxs.length, 1);
-  const re = new RegExp(rxs[0]);
+  assert.equal(rxs.length, 2, "xcrun_db and the JVM's hsperfdata");
+  const any = (p) => rxs.some((r) => new RegExp(r).test(p));
   const dir = realpathSync(spawnSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf-8" }).stdout.trim());
-  assert.ok(re.test(`${dir.replace(/\/$/, "")}/xcrun_db-wOhUcoIQ`));
-  assert.ok(!re.test(`${dir.replace(/\/$/, "")}/other-file`), "other files in that temp dir stay read-only");
-  assert.ok(!re.test(`${dir.replace(/\/$/, "")}/sub/xcrun_db-x`), "no subfolders");
+  const d = dir.replace(/\/$/, "");
+  assert.ok(any(`${d}/xcrun_db-wOhUcoIQ`));
+  assert.ok(any(`${d}/hsperfdata_abijith-3885/75994`) && any(`${d}/hsperfdata_abijith-3885`));
+  assert.ok(!any(`${d}/other-file`), "other files in that temp dir stay read-only");
+  assert.ok(!any(`${d}/sub/xcrun_db-x`) && !any(`${d}/hsperfdata_u/deep/x`), "no deeper paths");
+  const re = new RegExp(rxs[0]);
 
   if (skip) return t.skip(skip);
   const sb = join(env.home, "xcrun.sb");
