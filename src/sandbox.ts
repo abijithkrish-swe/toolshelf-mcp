@@ -357,8 +357,13 @@ const rxEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\"]/g, "\\$&");
 export function sdkStampWrites(env: Record<string, string>): string[] {
   const out: string[] = [];
   if (env.FLUTTER_ROOT) {
+    const root = rxEscape(env.FLUTTER_ROOT);
     out.push(
-      `^${rxEscape(env.FLUTTER_ROOT)}/bin/cache/(engine\\.stamp(\\.tmp\\.[0-9]+)?|engine\\.realm|lockfile|\\.upgrade_lock)$`,
+      `^${root}/bin/cache/(engine\\.stamp(\\.tmp\\.[0-9]+)?|engine\\.realm|lockfile|\\.upgrade_lock)$`,
+      // Android apps includeBuild Flutter's Gradle plugin from the SDK, and
+      // Gradle builds it in place (.gradle, build, .kotlin). Blocked, Gradle 9.5
+      // only said "The settings are not yet available for build" (2026-12-07).
+      `^${root}/packages/flutter_tools/gradle/(\\.gradle|build|\\.kotlin)(/.*)?$`,
     );
   }
   return out;
@@ -441,6 +446,9 @@ export function iosExtras(mode: IosAccess): ProfileExtras {
       join(L, "Developer", "CoreSimulator"),
       join(L, "Caches", "org.swift.swiftpm"),
       join(L, "org.swift.swiftpm"),
+      // SwiftPM's own folder (links into the two above); not writable, Xcode's
+      // package resolution failed with "permissionDenied" (2026-12-07)
+      join(HOME, ".swiftpm"),
       join(L, "Caches", "com.apple.dt.xcodebuild"),
       ...(userCache ? [userCache] : []),
     ],
