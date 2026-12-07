@@ -174,6 +174,9 @@ test("refuses unapproved tools and non-projects before running anything", { skip
 test("Android SDK: env points at it (newest NDK); the profile reads it, not the rest of ~/Library", async (t) => {
   const sdk = join(env.home, "Library", "Android", "sdk");
   assert.deepEqual(s.androidEnv(join(env.home, "nope")), {}, "no SDK, no vars");
+  assert.deepEqual(s.androidPlatformTools(sdk), [], "no adb, no platform-tools on PATH");
+  put(join(sdk, "platform-tools", "adb"), "#!/bin/sh\n", 0o755);
+  assert.deepEqual(s.androidPlatformTools(sdk), [join(sdk, "platform-tools")]);
   put(join(sdk, "ndk", "27.0.12077973", "source.properties"), "x\n");
   put(join(sdk, "ndk", "28.2.13676358", "source.properties"), "x\n");
   put(join(sdk, "ndk", "notes.txt"), "x\n");

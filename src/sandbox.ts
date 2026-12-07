@@ -84,6 +84,12 @@ const SECRET_PATHS = [
  */
 export const ANDROID_SDK = process.env.TOOLSHELF_ANDROID_SDK || join(HOME, "Library", "Android", "sdk");
 
+/** The SDK's platform-tools (adb, fastboot) for the run's PATH, when installed. */
+export function androidPlatformTools(sdk = ANDROID_SDK): string[] {
+  const pt = join(sdk, "platform-tools");
+  return existsSync(join(pt, "adb")) ? [pt] : [];
+}
+
 /** NDK versions installed by Android Studio (ndk/<ver>), newest first. */
 export function ndkVersions(sdk = ANDROID_SDK): string[] {
   const ndkDir = join(sdk, "ndk");
@@ -280,7 +286,8 @@ function buildEnv(
     // zsh writes here-documents (`python - <<'EOF'`) and `=(…)` to $TMPPREFIX*,
     // default /tmp/zsh, not to $TMPDIR. /tmp isn't writable here.
     TMPPREFIX: join(tmp, "zsh"),
-    PATH: [...comp.path, ...SYSTEM_PATH].join(":"),
+    // adb/fastboot from the Android SDK's platform-tools, after the components
+    PATH: [...comp.path, ...androidPlatformTools(), ...SYSTEM_PATH].join(":"),
     // proxy (curl, npm, cargo, go honour these)
     http_proxy: proxy.url,
     https_proxy: proxy.url,
