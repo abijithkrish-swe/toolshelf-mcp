@@ -4,7 +4,7 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { DIST, IN_SANDBOX, makeProject, put, setupHome } from "./helpers.mjs";
@@ -194,6 +194,26 @@ test("Android SDK: env points at it (newest NDK); the profile reads it, not the 
   assert.equal(cat(join(s.ANDROID_SDK, "platforms", "android-36", "android.jar")).stdout, "JAR\n");
   assert.notEqual(cat(join(env.home, "Library", "Keychains", "login.keychain-db")).status, 0, "rest of ~/Library stays unreadable");
   assert.notEqual(spawnSync("/usr/bin/sandbox-exec", ["-f", sb, "/bin/sh", "-c", `echo x > "${s.ANDROID_SDK}/w"`]).status, 0, "SDK is read-only");
+});
+
+test("xcrun: only its xcrun_db-* cache files in the per-user temp dir (2026-12-07)", async (t) => {
+  // cc/ld call xcrun, which caches in DARWIN_USER_TEMP_DIR (not $TMPDIR) and
+  // printed "couldn't create cache file" on every iOS/macOS link.
+  const rxs = s.xcrunCacheWrites();
+  assert.equal(rxs.length, 1);
+  const re = new RegExp(rxs[0]);
+  const dir = realpathSync(spawnSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf-8" }).stdout.trim());
+  assert.ok(re.test(`${dir.replace(/\/$/, "")}/xcrun_db-wOhUcoIQ`));
+  assert.ok(!re.test(`${dir.replace(/\/$/, "")}/other-file`), "other files in that temp dir stay read-only");
+  assert.ok(!re.test(`${dir.replace(/\/$/, "")}/sub/xcrun_db-x`), "no subfolders");
+
+  if (skip) return t.skip(skip);
+  const sb = join(env.home, "xcrun.sb");
+  writeFileSync(sb, s.buildProfile(project, rxs));
+  const sh = (cmd) => spawnSync("/usr/bin/sandbox-exec", ["-f", sb, "/bin/sh", "-c", cmd]).status;
+  const f = `${dir.replace(/\/$/, "")}/xcrun_db-toolshelftest`;
+  assert.equal(sh(`echo x > "${f}" && rm -f "${f}"`), 0);
+  assert.notEqual(sh(`echo x > "${dir.replace(/\/$/, "")}/toolshelf-not-allowed"`), 0);
 });
 
 test("Flutter: only its stamp and lock files in bin/cache are writable (2026-12-03)", async (t) => {

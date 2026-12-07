@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   createWriteStream,
   existsSync,
@@ -364,6 +364,26 @@ export function sdkStampWrites(env: Record<string, string>): string[] {
   return out;
 }
 
+/**
+ * xcrun (Xcode's tool finder, used by cc/clang/ld and so by cargo, cgo and
+ * iOS builds) keeps a lookup cache in the per-user temp dir
+ * (getconf DARWIN_USER_TEMP_DIR, /var/folders/…/T/), not $TMPDIR. Without it
+ * every compiler call prints "couldn't create cache file" and looks the SDK up
+ * again. Allow just its xcrun_db-* files there.
+ */
+let darwinTmp: string | null | undefined;
+export function xcrunCacheWrites(): string[] {
+  if (darwinTmp === undefined) {
+    try {
+      const out = spawnSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf-8" }).stdout.trim();
+      darwinTmp = out ? realpathSync(out) : null;
+    } catch {
+      darwinTmp = null;
+    }
+  }
+  return darwinTmp ? [`^${rxEscape(darwinTmp.replace(/\/$/, ""))}/xcrun_db-[^/]+$`] : [];
+}
+
 export function buildProfile(project: string, extraWriteRegexes: string[] = []): string {
   const secrets = SECRET_PATHS.map((p) => join(HOME, p));
   const extra = extraWriteRegexes.map((r) => `\n  (regex #"${r}")`).join("");
@@ -534,7 +554,7 @@ export async function runSandboxed(m: Manifest, req: RunRequest): Promise<RunRes
     const { env, selected } = buildEnv(m, req.tools, proxy, caches, tmp, androidNdk);
     const profilePath = join(runsDir(), `${id}.sb`);
     const logPath = join(runsDir(), `${id}.log`);
-    writeFileSync(profilePath, buildProfile(project, sdkStampWrites(env)));
+    writeFileSync(profilePath, buildProfile(project, [...sdkStampWrites(env), ...xcrunCacheWrites()]));
     s.set({ "toolshelf.tools.count": selected.length });
     return { project, env, selected, tmp, profilePath, logPath };
   });
