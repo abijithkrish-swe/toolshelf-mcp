@@ -293,6 +293,7 @@ test("Flutter: only its stamp and lock files in bin/cache are writable (2026-12-
   const gre = new RegExp(s.sdkStampWrites({ FLUTTER_ROOT: root })[1]);
   const plugin = `${root}/packages/flutter_tools/gradle`;
   for (const f of [".gradle/9.5.1/checksums", "build/libs/x.jar", ".kotlin/sessions"]) assert.ok(gre.test(`${plugin}/${f}`), f);
+  assert.ok(gre.test(plugin), "the plugin folder itself (Gradle checks it is writable)");
   for (const f of ["src/main/kotlin/x.kt", "build.gradle.kts"]) assert.ok(!gre.test(`${plugin}/${f}`), `not ${f}`);
   assert.ok(s.iosExtras("build").writes.includes(join(env.home, ".swiftpm")), "IOS=build: ~/.swiftpm writable");
   assert.match(s.buildProfile(project, [rx]), /\(regex #"\^.*Flutter\/9\\\.9\\\.9\/bin\/cache\//);

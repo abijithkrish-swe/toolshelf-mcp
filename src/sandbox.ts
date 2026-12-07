@@ -370,7 +370,9 @@ export function sdkStampWrites(env: Record<string, string>): string[] {
       // Android apps includeBuild Flutter's Gradle plugin from the SDK, and
       // Gradle builds it in place (.gradle, build, .kotlin). Blocked, Gradle 9.5
       // only said "The settings are not yet available for build" (2026-12-07).
-      `^${root}/packages/flutter_tools/gradle/(\\.gradle|build|\\.kotlin)(/.*)?$`,
+      // The folder itself too: Gradle refuses an included build whose project
+      // dir "can't be written to" (2026-12-08). Its files stay read-only.
+      `^${root}/packages/flutter_tools/gradle(/(\\.gradle|build|\\.kotlin)(/.*)?)?$`,
     );
   }
   return out;
