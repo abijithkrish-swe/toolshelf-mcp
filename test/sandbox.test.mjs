@@ -206,6 +206,13 @@ test("mobile: ~/.android writable for every run; IOS=build/device open only name
   const d = s.iosExtras("device");
   assert.ok(b.writes.includes(join(X, "DerivedData")) && b.writes.includes(join(L, "Caches", "org.swift.swiftpm")));
   assert.ok(!b.reads.includes(join(L, "Keychains")) && !b.unixSockets, "build: no signing, no devices");
+  // The per-user temp dir holds other apps' temp files (and this test's home):
+  // only Xcode's result bundles there, never the whole folder.
+  const userTmp = realpathSync(spawnSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf-8" }).stdout.trim()).replace(/\/$/, "");
+  assert.ok(![...b.writes, ...b.reads].some((p) => userTmp === p || userTmp.startsWith(p + "/")), "temp dir not opened whole");
+  const rb = new RegExp(b.writeRegexes[0]);
+  assert.ok(rb.test(`${userTmp}/ResultBundle_2026-07-12_22-40-0012.xcresult/Info.plist`));
+  assert.ok(!rb.test(`${userTmp}/other-app-file`) && !rb.test(`${userTmp}/x/ResultBundle_a.xcresult`));
   assert.ok(d.reads.includes(join(L, "Keychains")) && d.unixSockets.includes("/private/var/run/usbmuxd"));
   for (const x of [b, d]) {
     const all = [...x.writes, ...x.reads];

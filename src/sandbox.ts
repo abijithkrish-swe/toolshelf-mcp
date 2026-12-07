@@ -392,6 +392,8 @@ export interface ProfileExtras {
   reads?: string[];
   /** unix sockets that may be connected to (the rest stay denied) */
   unixSockets?: string[];
+  /** SBPL regexes for files that may be written (outside $HOME, so already readable) */
+  writeRegexes?: string[];
 }
 
 export type IosAccess = "" | "build" | "device";
@@ -420,8 +422,10 @@ export function androidUserWrites(): string[] {
  * 2026-12-07). Only named folders: ~/Library/Developer/Xcode also holds
  * CodingAssistant data, which stays closed.
  *   build:  Xcode DerivedData, SwiftPM caches, the Simulator, Xcode's SDK
- *           index files and prefs, and the per-user temp/cache dirs
- *           (result bundles, clang module cache).
+ *           index files and prefs, the per-user cache dir (clang module
+ *           cache) and only ResultBundle_*.xcresult in the per-user temp dir
+ *           (the rest of it holds other apps' temp files; first version
+ *           opened all of it, and the test caught a readable fake keychain).
  *   device: + signing (login keychain, provisioning profiles, the security
  *           prefs) and the device connection (usbmuxd socket, DeviceSupport).
  */
@@ -429,9 +433,8 @@ export function iosExtras(mode: IosAccess): ProfileExtras {
   if (!mode) return {};
   const L = join(HOME, "Library");
   const X = join(L, "Developer", "Xcode");
-  const tmp = [darwinDir("DARWIN_USER_TEMP_DIR"), darwinDir("DARWIN_USER_CACHE_DIR")].filter(
-    (d): d is string => !!d,
-  );
+  const userTmp = darwinDir("DARWIN_USER_TEMP_DIR");
+  const userCache = darwinDir("DARWIN_USER_CACHE_DIR");
   const build: ProfileExtras = {
     writes: [
       join(X, "DerivedData"),
@@ -439,8 +442,11 @@ export function iosExtras(mode: IosAccess): ProfileExtras {
       join(L, "Caches", "org.swift.swiftpm"),
       join(L, "org.swift.swiftpm"),
       join(L, "Caches", "com.apple.dt.xcodebuild"),
-      ...tmp,
+      ...(userCache ? [userCache] : []),
     ],
+    writeRegexes: userTmp
+      ? [`^${rxEscape(userTmp.replace(/\/$/, ""))}/ResultBundle_[^/]*\\.xcresult(/.*)?$`]
+      : [],
     reads: [
       join(X, "SDKToSimulatorIndexMapping.plist"),
       join(X, "XcodeToMetalToolchainIndexMapping.plist"),
@@ -450,6 +456,7 @@ export function iosExtras(mode: IosAccess): ProfileExtras {
   };
   if (mode === "build") return build;
   return {
+    writeRegexes: build.writeRegexes,
     writes: [...build.writes!, join(X, "iOS DeviceSupport"), join(L, "Developer", "Xcode", "UserData", "Provisioning Profiles")],
     reads: [
       ...build.reads!,
@@ -463,7 +470,7 @@ export function iosExtras(mode: IosAccess): ProfileExtras {
 
 export function buildProfile(project: string, extraWriteRegexes: string[] = [], extras: ProfileExtras = {}): string {
   const secrets = SECRET_PATHS.map((p) => join(HOME, p));
-  const extra = extraWriteRegexes.map((r) => `\n  (regex #"${r}")`).join("");
+  const extra = [...extraWriteRegexes, ...(extras.writeRegexes ?? [])].map((r) => `\n  (regex #"${r}")`).join("");
   const writes = extras.writes ?? [];
   const reads = [...writes, ...(extras.reads ?? [])];
   const extraWrites = writes.map((p) => `\n  (subpath ${sbq(p)})`).join("");
@@ -647,6 +654,7 @@ export async function runSandboxed(m: Manifest, req: RunRequest): Promise<RunRes
       writes: [...androidUserWrites(), ...(ios.writes ?? [])],
       reads: ios.reads,
       unixSockets: ios.unixSockets,
+      writeRegexes: ios.writeRegexes,
     };
     if (rc?.ios) s.set({ "toolshelf.ios": rc.ios });
     const profilePath = join(runsDir(), `${id}.sb`);
