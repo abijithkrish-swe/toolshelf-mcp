@@ -32,6 +32,8 @@ export interface Toolsrc {
   tools: Record<string, string>;
   /** ANDROID_NDK=: an NDK version in Android Studio's SDK (not a component) */
   androidNdk?: string;
+  /** IOS=build|device: what of Xcode/~/Library this project's sandboxed runs may use */
+  ios?: "build" | "device";
   /** directives that only `toolup` applies */
   shellOnly: string[];
   unknown: string[];
@@ -52,6 +54,9 @@ export function readToolsrc(dir: string): Toolsrc | undefined {
       if (val) result.tools[tool] = val;
     } else if (key === "ANDROID_NDK") {
       if (val) result.androidNdk = val;
+    } else if (key === "IOS") {
+      if (val === "build" || val === "device") result.ios = val;
+      else if (val) result.unknown.push(`IOS=${val} (use build or device)`);
     } else if (SHELL_ONLY.has(key)) {
       result.shellOnly.push(key);
     } else {

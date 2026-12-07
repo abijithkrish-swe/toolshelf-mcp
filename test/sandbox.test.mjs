@@ -15,6 +15,7 @@ const env = setupHome();
 after(env.cleanup);
 const { loadManifest } = await import(`${DIST}/components.js`);
 const s = await import(`${DIST}/sandbox.js`);
+const { readToolsrc: readToolsrcFor } = await import(`${DIST}/toolsrc.js`);
 const m = loadManifest();
 const project = makeProject(env.home, "app");
 put(join(env.home, ".ssh", "id_test"), "PRIVATE KEY\n");
@@ -194,6 +195,52 @@ test("Android SDK: env points at it (newest NDK); the profile reads it, not the 
   assert.equal(cat(join(s.ANDROID_SDK, "platforms", "android-36", "android.jar")).stdout, "JAR\n");
   assert.notEqual(cat(join(env.home, "Library", "Keychains", "login.keychain-db")).status, 0, "rest of ~/Library stays unreadable");
   assert.notEqual(spawnSync("/usr/bin/sandbox-exec", ["-f", sb, "/bin/sh", "-c", `echo x > "${s.ANDROID_SDK}/w"`]).status, 0, "SDK is read-only");
+});
+
+test("mobile: ~/.android writable for every run; IOS=build/device open only named ~/Library folders", async (t) => {
+  const L = join(env.home, "Library");
+  const X = join(L, "Developer", "Xcode");
+  assert.deepEqual(s.androidUserWrites(), [join(env.home, ".android")]);
+  assert.deepEqual(s.iosExtras(""), {});
+  const b = s.iosExtras("build");
+  const d = s.iosExtras("device");
+  assert.ok(b.writes.includes(join(X, "DerivedData")) && b.writes.includes(join(L, "Caches", "org.swift.swiftpm")));
+  assert.ok(!b.reads.includes(join(L, "Keychains")) && !b.unixSockets, "build: no signing, no devices");
+  assert.ok(d.reads.includes(join(L, "Keychains")) && d.unixSockets.includes("/private/var/run/usbmuxd"));
+  for (const x of [b, d]) {
+    const all = [...x.writes, ...x.reads];
+    assert.ok(!all.some((p) => p === X || p.startsWith(join(X, "CodingAssistant"))), "CodingAssistant stays closed");
+    assert.ok(!all.includes(L), "never all of ~/Library");
+  }
+  const profile = s.buildProfile(project, [], d);
+  assert.match(profile, /\(allow network-outbound \(remote unix-socket \(path-literal "\/private\/var\/run\/usbmuxd"\)\)\)/);
+  assert.ok(profile.indexOf(`(subpath "${join(L, "Keychains")}")`) > profile.indexOf("(deny file-read*"),
+    "the keychain read comes after the ~/Library deny (later rules win)");
+
+  if (skip) return t.skip(skip);
+  put(join(L, "Keychains", "login.keychain-db"), "KC\n");
+  put(join(X, "CodingAssistant", "token"), "TOKEN\n");
+  put(join(X, "DerivedData", "x"), "D\n");
+  const run = (extras, cmd) => {
+    const sb = join(env.home, "mobile.sb");
+    writeFileSync(sb, s.buildProfile(project, [], extras));
+    return spawnSync("/usr/bin/sandbox-exec", ["-f", sb, "/bin/sh", "-c", cmd]).status;
+  };
+  assert.equal(run(b, `echo y > "${X}/DerivedData/y"`), 0, "build: DerivedData writable");
+  assert.notEqual(run(b, `cat "${L}/Keychains/login.keychain-db"`), 0, "build: keychain closed");
+  assert.equal(run(d, `cat "${L}/Keychains/login.keychain-db" >/dev/null`), 0, "device: keychain readable");
+  assert.notEqual(run(d, `cat "${X}/CodingAssistant/token"`), 0, "device: CodingAssistant still closed");
+  assert.notEqual(run({}, `cat "${X}/DerivedData/x"`), 0, "no IOS=: ~/Library closed");
+});
+
+test(".toolsrc IOS= accepts build or device only", () => {
+  const p = makeProject(env.home, "rc-ios");
+  put(join(p, ".toolsrc"), "IOS=device\n");
+  assert.equal(readToolsrcFor(p).ios, "device");
+  put(join(p, ".toolsrc"), "IOS=everything\n");
+  const rc = readToolsrcFor(p);
+  assert.equal(rc.ios, undefined);
+  assert.match(rc.unknown.join(), /IOS=everything \(use build or device\)/);
 });
 
 test("xcrun: only its xcrun_db-* cache files in the per-user temp dir (2026-12-07)", async (t) => {

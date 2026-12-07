@@ -190,6 +190,9 @@ server.tool(
       const notes = [
         rc.shellOnly.length && `# not applied (shell-only, run toolup yourself): ${rc.shellOnly.join(", ")}`,
         rc.unknown.length && `# unknown keys ignored: ${rc.unknown.join(", ")}`,
+        rc.ios &&
+          `# IOS=${rc.ios}: sandboxed runs here may use Xcode's caches and the Simulator` +
+            (rc.ios === "device" ? ", code signing (keychain, provisioning profiles) and connected iPhones" : ""),
       ].filter(Boolean);
       const tools = Object.fromEntries(env.selected.map((s) => [s.tool, s.version]));
       return text(
