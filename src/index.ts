@@ -29,6 +29,7 @@ import { execAttrs } from "./sandbox.js";
 import { REQUESTS_PATH, cliEnv } from "./paths.js";
 import { loadInstructions } from "./instructions.js";
 import { commandName, flush, setClient, startSpan, type Span } from "./telemetry.js";
+import { staleNotice } from "./stale.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -47,8 +48,9 @@ const server = new McpServer(
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 
-const text = (t: string): ToolResult => ({ content: [{ type: "text", text: t }] });
-const fail = (t: string): ToolResult => ({ content: [{ type: "text", text: t }], isError: true });
+// Every reply ends with the "reconnect me" note once a newer toolshelf is installed.
+const text = (t: string): ToolResult => ({ content: [{ type: "text", text: t + staleNotice() }] });
+const fail = (t: string): ToolResult => ({ content: [{ type: "text", text: t + staleNotice() }], isError: true });
 
 /** Load the manifest fresh and run fn; any error becomes an MCP error result. */
 function withManifest(fn: (m: Manifest) => ToolResult): ToolResult {
@@ -398,7 +400,7 @@ async function runTool(
           "the exit code looks fine. Writes are allowed only in the project and $TMPDIR (not /tmp, not ~)."
         : "",
     ].filter(Boolean);
-    const result = { content: [{ type: "text" as const, text: `${header.join("\n")}\n\n${r.tail}` }] };
+    const result = { content: [{ type: "text" as const, text: `${header.join("\n")}\n\n${r.tail}${staleNotice()}` }] };
     return r.exitCode === 0 ? result : { ...result, isError: true };
   } catch (err: unknown) {
     return fail(err instanceof Error ? err.message : String(err));
@@ -464,7 +466,7 @@ server.tool(
       `Kubernetes context: ${kube.ok ? kube.out : "none"}`,
       `Containers:\n${ps.ok ? ps.out : "Docker not reachable"}`,
     ];
-    return { content: [{ type: "text", text: sections.join("\n\n") }] };
+    return text(sections.join("\n\n"));
   },
 );
 
