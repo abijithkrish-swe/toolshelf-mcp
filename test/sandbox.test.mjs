@@ -218,6 +218,7 @@ test("mobile: ~/.android writable for every run; IOS=build/device open only name
   // Foundation's safe-save folders (from the sandbox log, 2026-12-08)
   assert.ok(rb.test(`${userTmp}/TemporaryItems/NSIRD_xcodebuild_iPf6Za/LogStoreManifest.plist`));
   assert.ok(rb.test(`${userTmp}/TemporaryDirectory.Dxj0Bw`));
+  assert.ok(rb.test(`${userTmp}/swbuild.tmp.utN4ofKF/x`), "Swift Build's scratch folders");
   assert.ok(!rb.test(`${userTmp}/TemporaryItems/other-app-file`), "only NSIRD_* folders in TemporaryItems");
   assert.ok(b.reads.includes(join(env.home, "Library", "Developer", "DVTDownloads")), "Xcode's downloaded components readable");
   assert.ok(!rb.test(`${userTmp}/other-app-file`) && !rb.test(`${userTmp}/x/ResultBundle_a.xcresult`));

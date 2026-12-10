@@ -475,7 +475,13 @@ export function iosExtras(mode: IosAccess): ProfileExtras {
     // TemporaryDirectory.*, then moves it into place). Without them xcodebuild
     // and xcdevice "don't have permission to save" in DerivedData (log, 2026-12-08).
     writeRegexes: userTmp
-      ? ["ResultBundle_[^/]*\\.xcresult", "TemporaryItems/NSIRD_[^/]+", "TemporaryDirectory\\.[^/]+"].map(
+      ? [
+          "ResultBundle_[^/]*\\.xcresult",
+          "TemporaryItems/NSIRD_[^/]+",
+          "TemporaryDirectory\\.[^/]+",
+          // Swift Build's scratch folders (mkdtemp failed for a GRDB target, 2026-12-10)
+          "swbuild\\.tmp\\.[^/]+",
+        ].map(
           (name) => `^${rxEscape(userTmp.replace(/\/$/, ""))}/${name}(/.*)?$`,
         )
       : [],
