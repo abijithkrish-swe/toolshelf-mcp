@@ -13,9 +13,11 @@
 #   --manifest FILE    approved-list manifest  (default: $COMPONENTS_MANIFEST or
 #                                               ~/.config/components/components.conf)
 #   --register         also (re)register in Claude Code (user scope) — default
-#                      config and ~/.config/claude-personal if it exists
+#                      config and ~/.config/claude-personal if it exists; with
+#                      --http, over HTTP to the shared server
 #   --print-config     only print how to register in the other apps (Codex /
-#                      ChatGPT, Claude app, Cursor), with this machine's paths
+#                      ChatGPT, Claude app, Cursor), with this machine's paths;
+#                      with --http, for the shared server (Claude Code too)
 #   --skip-tests       don't run the test suite before installing (it runs in a
 #                      fake $HOME and takes a few seconds; a failure aborts)
 #   --http             also run toolshelf as one shared local server (launchd
@@ -266,8 +268,65 @@ Old entries: remove any server that points at the retired MyComponentsMCP
 (Codex: '<codex>' mcp list, then mcp remove <name>; the apps: delete it from the JSON).
 EOF
 }
+
+# The shared --http server. Claude Code talks HTTP and gets the token from
+# bin/toolshelf-headers (headersHelper), so ~/.claude.json never holds it.
+# The other apps start `index.js --bridge` (stdio), which reads the token file
+# itself: no token in their configs, and no env var the ChatGPT app can't see.
+PERSONAL=${XDG_CONFIG_HOME:-$HOME/.config}/claude-personal
+claude_http_json() {  # CONFIG-LABEL
+  node -e 'const [u, h] = process.argv.slice(1);
+    console.log(JSON.stringify({ type: "http", url: u, headersHelper: h }));' \
+    "http://127.0.0.1:$HTTP_PORT/mcp" "$(sq "$TARGET/bin/toolshelf-headers") claude-code $1"
+}
+bridge_json() {  # CLIENT-LABEL
+  node -e 'const [n, s, c] = process.argv.slice(1);
+    console.log(JSON.stringify({ mcpServers: { toolshelf: { command: n, args: [s, "--bridge", "--client", c] } } }, null, 2));' \
+    "$NODE_BIN/node" "$TARGET/dist/index.js" "$1"
+}
+print_config_http() {
+  server=$TARGET/dist/index.js
+  codex=$(command -v codex 2>/dev/null || true)
+  [ -n "$codex" ] || [ ! -x /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex ] \
+    || codex=/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
+  cx=$(sq "${codex:-codex}")
+  cat <<EOF
+==> Register toolshelf's shared server (http://127.0.0.1:$HTTP_PORT/mcp) in each app, by hand
+    The server must be running: ./install.sh --http. Token: $TOKEN_FILE (never pasted anywhere below).
+
+Claude Code — HTTP; the token comes from a headers helper on every connect:
+  claude mcp remove toolshelf -s user >/dev/null 2>&1; claude mcp add-json toolshelf $(sq "$(claude_http_json claude)") --scope user
+  myclaude (CLAUDE_CONFIG_DIR=$PERSONAL):
+  CLAUDE_CONFIG_DIR=$(sq "$PERSONAL") claude mcp remove toolshelf -s user >/dev/null 2>&1; CLAUDE_CONFIG_DIR=$(sq "$PERSONAL") claude mcp add-json toolshelf $(sq "$(claude_http_json myclaude)") --scope user
+  (or: ./install.sh --http --register does both; check with: claude mcp get toolshelf, then /mcp)
+
+Codex — the CLI and Codex in the ChatGPT app share ~/.codex/config.toml; the
+app doesn't see your shell's env, so both use the bridge (stdio → the server):
+  $cx mcp remove toolshelf >/dev/null 2>&1; $cx mcp add toolshelf -- $(sq "$NODE_BIN/node") $(sq "$server") --bridge --client codex
+  Then add again (mcp remove drops them), under [mcp_servers.toolshelf] in ~/.codex/config.toml:
+    default_tools_approval_mode = "approve"   # read-only tools: no prompt
+    tool_timeout_sec = 3600                   # builds take longer than the default
+
+    [mcp_servers.toolshelf.tools.run]
+    approval_mode = "prompt"                  # run asks, as in Claude Code
+  (CLI only, no bridge: url = "http://127.0.0.1:$HTTP_PORT/mcp",
+   bearer_token_env_var = "TOOLSHELF_TOKEN", http_headers = { "X-Toolshelf-Client" = "codex" },
+   and TOOLSHELF_TOKEN exported in the shell that starts codex. The ChatGPT app then fails with 401.)
+
+Claude app (Chat / Cowork) — it starts only stdio servers: the bridge. Replace
+"toolshelf" in "mcpServers" in ~/Library/Application Support/Claude/claude_desktop_config.json
+$(bridge_json claude-app)
+
+Cursor — the bridge, so ~/.cursor/mcp.json holds no token. Replace "toolshelf" in "mcpServers":
+$(bridge_json cursor)
+  (Direct HTTP works too: "url" + "headers": {"Authorization": "Bearer <the token file's contents>"},
+   but that writes the token into mcp.json. Whether Cursor expands \${env:VAR} there is unverified.)
+
+Back to stdio: ./install.sh --http-uninstall, then ./install.sh --register and ./install.sh --print-config.
+EOF
+}
 if $PRINT_ONLY; then
-  print_config
+  if $HTTP; then print_config_http; else print_config; fi
   exit 0
 fi
 if [ "$HTTP_ACTION" = restart ]; then
@@ -289,7 +348,7 @@ STAGE=$(mktemp -d "$(dirname "$TARGET")/.toolshelf-mcp.stage.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 
 echo "==> Copying source to staging"
-for f in package.json package-lock.json tsconfig.json README.md install.sh src config launchd test; do
+for f in package.json package-lock.json tsconfig.json README.md install.sh src config launchd bin test; do
   cp -R "$SRC/$f" "$STAGE/"
 done
 
@@ -351,28 +410,36 @@ if $REGISTER; then
   # Every Claude Code config on this machine: the default (~/.claude, MCP list in
   # ~/.claude.json) and the personal one used by `myclaude`
   # (CLAUDE_CONFIG_DIR=~/.config/claude-personal).
+  # With --http: the shared server, token from the headers helper (CONFIG label).
   register() {
     claude mcp remove toolshelf -s user >/dev/null 2>&1 || true
-    claude mcp add toolshelf -s user \
-      -e "COMPONENTS=$COMPONENTS" -e "COMPONENTS_MANIFEST=$MANIFEST" \
-      -- "$NODE_BIN/node" "$TARGET/dist/index.js"
+    if $HTTP; then
+      claude mcp add-json toolshelf "$(claude_http_json "$1")" --scope user
+    else
+      claude mcp add toolshelf -s user \
+        -e "COMPONENTS=$COMPONENTS" -e "COMPONENTS_MANIFEST=$MANIFEST" \
+        -- "$NODE_BIN/node" "$TARGET/dist/index.js"
+    fi
   }
-  echo "==> Registering in Claude Code (default config)"
-  (unset CLAUDE_CONFIG_DIR; register)
-  PERSONAL=${XDG_CONFIG_HOME:-$HOME/.config}/claude-personal
+  how=stdio
+  if $HTTP; then how="HTTP, the shared server"; fi
+  echo "==> Registering in Claude Code (default config; $how)"
+  (unset CLAUDE_CONFIG_DIR; register claude)
   if [ -d "$PERSONAL" ]; then
-    echo "==> Registering in Claude Code ($PERSONAL)"
-    (CLAUDE_CONFIG_DIR=$PERSONAL; export CLAUDE_CONFIG_DIR; register)
+    echo "==> Registering in Claude Code ($PERSONAL; $how)"
+    (CLAUDE_CONFIG_DIR=$PERSONAL; export CLAUDE_CONFIG_DIR; register myclaude)
   fi
 else
   echo "Register in Claude Code (once, or after changing the default node or paths): ./install.sh --register"
 fi
 
 # Other apps: by hand. Show how on the first install and when the node path changed.
+pc=--print-config
+if $HTTP; then pc="--print-config --http"; fi
 if [ "$OLD_NODE" != "$NODE_BIN/node" ]; then
   echo ""
   [ -n "$OLD_NODE" ] && echo "!!  The node path changed ($OLD_NODE → $NODE_BIN/node): re-register every app."
-  print_config
+  if $HTTP; then print_config_http; else print_config; fi
 else
-  echo "Other apps (Codex / ChatGPT, Claude app, Cursor): ./install.sh --print-config"
+  echo "Other apps (Codex / ChatGPT, Claude app, Cursor): ./install.sh $pc"
 fi

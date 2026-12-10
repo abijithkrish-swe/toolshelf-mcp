@@ -8,6 +8,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { DIST, IN_SANDBOX, makeProject, setupHome } from "./helpers.mjs";
 
 const env = setupHome();
@@ -113,6 +114,51 @@ test("run over HTTP: the blocklist still applies", async () => {
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /[Bb]locked/);
   await c.close();
+});
+
+// --bridge: stdio in front of the server, for apps that can't send the token.
+const bridge = async (args = [], extraEnv = {}) => {
+  const client = new Client({ name: "bridge-test", version: "1.0.0" });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [join(DIST, "index.js"), "--bridge", "--token-file", tokenFile, ...args],
+    env: { ...process.env, ...extraEnv },
+    stderr: "pipe",
+  });
+  await client.connect(transport);
+  return client;
+};
+
+test("bridge: initialize, list tools and call one through stdio → HTTP", async () => {
+  const c = await bridge(["--port", String(port), "--client", "cursor"]);
+  assert.match(c.getInstructions() ?? "", /Test rules/);
+  assert.ok((await c.listTools()).tools.some((t) => t.name === "run"));
+  const r = await c.callTool({ name: "get_component_versions", arguments: { tool: "fake" } });
+  assert.match(r.content[0].text, /1\.2\.3/);
+  const blocked = await c.callTool({ name: "run", arguments: { cwd: project, command: "fakeroot ls" } });
+  assert.equal(blocked.isError, true);
+  await c.close();
+});
+
+test("bridge: no server → a request fails with a clear error instead of hanging", async () => {
+  const dead = await freePort();
+  const client = new Client({ name: "bridge-test", version: "1.0.0" });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [join(DIST, "index.js"), "--bridge", "--port", String(dead), "--token-file", tokenFile],
+    env: { ...process.env, TOOLSHELF_BRIDGE_RETRY_SEC: "1" },
+    stderr: "pipe",
+  });
+  await assert.rejects(client.connect(transport), /unavailable/);
+  await client.close();
+});
+
+test("bridge: options check labels and port", async () => {
+  const { bridgeOptionsFrom } = await import(`${DIST}/bridge.js`);
+  assert.equal(bridgeOptionsFrom(["--client", "codex"], {}).url.href, "http://127.0.0.1:7341/mcp");
+  assert.equal(bridgeOptionsFrom([], { TOOLSHELF_HTTP_PORT: "8000" }).url.port, "8000");
+  assert.throws(() => bridgeOptionsFrom(["--client", "a b"], {}), /letters, digits/);
+  assert.throws(() => bridgeOptionsFrom(["--port", "0"], {}), /bad --port/);
 });
 
 test("SIGTERM: a running call finishes, new ones are refused, then it exits", { skip: IN_SANDBOX ? "sandbox-exec can't nest" : false }, async () => {

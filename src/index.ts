@@ -614,6 +614,11 @@ return server;
 
 async function main() {
   const argv = process.argv.slice(2);
+  if (argv.includes("--bridge")) {
+    const { runBridge, bridgeOptionsFrom } = await import("./bridge.js");
+    await runBridge(bridgeOptionsFrom(argv));
+    return;
+  }
   if (argv.includes("--http")) {
     const { serveHttp, httpOptionsFrom } = await import("./http.js");
     await serveHttp(buildServer, httpOptionsFrom(argv));

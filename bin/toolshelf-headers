@@ -1,0 +1,20 @@
+#!/bin/sh
+# toolshelf-headers CLIENT [CONFIG]: the HTTP headers for toolshelf's shared
+# server, as one JSON object on stdout. Claude Code runs it as the server's
+# "headersHelper" on every connect, so the token is read from its file and
+# never stored in ~/.claude.json. (install.sh --print-config prints the command.)
+set -eu
+client=${1:-claude-code}
+config=${2:-}
+case "$client$config" in
+  *[!A-Za-z0-9._-]*) echo "toolshelf-headers: CLIENT/CONFIG: letters, digits, . _ - only" >&2; exit 2 ;;
+esac
+file=${TOOLSHELF_TOKEN_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/toolshelf/token}
+[ -r "$file" ] || { echo "toolshelf-headers: no token at $file (install.sh --http makes it)" >&2; exit 1; }
+token=$(tr -d '[:space:]' < "$file")
+case "$token" in
+  ""|*[!A-Za-z0-9]*) echo "toolshelf-headers: unexpected token format in $file" >&2; exit 1 ;;
+esac
+printf '{"Authorization":"Bearer %s","X-Toolshelf-Client":"%s"' "$token" "$client"
+[ -z "$config" ] || printf ',"X-Toolshelf-Config":"%s"' "$config"
+printf '}\n'
