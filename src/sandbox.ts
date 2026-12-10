@@ -464,6 +464,9 @@ export function iosExtras(mode: IosAccess): ProfileExtras {
       // SwiftPM's own folder (links into the two above); not writable, Xcode's
       // package resolution failed with "permissionDenied" (2026-12-07)
       join(HOME, ".swiftpm"),
+      // CocoaPods (the cocoapods component): spec repos and its download cache
+      join(HOME, ".cocoapods"),
+      join(L, "Caches", "CocoaPods"),
       join(L, "Caches", "com.apple.dt.xcodebuild"),
       ...(userCache ? [userCache] : []),
     ],

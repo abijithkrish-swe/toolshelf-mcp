@@ -20,6 +20,7 @@ const KEY_TO_TOOL: Record<string, string> = {
   CARGO_NDK: "cargo-ndk",
   PNPM: "pnpm",
   AGENT_BROWSER: "agent-browser",
+  COCOAPODS: "cocoapods",
   MYSQL_DEFAULT_VER: "mysql",
 };
 

@@ -326,6 +326,9 @@ test("Flutter: only its stamp and lock files in bin/cache are writable (2026-12-
   assert.ok(gre.test(plugin), "the plugin folder itself (Gradle checks it is writable)");
   for (const f of ["src/main/kotlin/x.kt", "build.gradle.kts"]) assert.ok(!gre.test(`${plugin}/${f}`), `not ${f}`);
   assert.ok(s.iosExtras("build").writes.includes(join(env.home, ".swiftpm")), "IOS=build: ~/.swiftpm writable");
+  for (const p of [join(env.home, ".cocoapods"), join(env.home, "Library", "Caches", "CocoaPods")]) {
+    assert.ok(s.iosExtras("build").writes.includes(p), `IOS=build: ${p} (CocoaPods) writable`);
+  }
   assert.match(s.buildProfile(project, [rx]), /\(regex #"\^.*Flutter\/9\\\.9\\\.9\/bin\/cache\//);
 
   if (skip) return t.skip(skip);
