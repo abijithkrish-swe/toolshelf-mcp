@@ -53,7 +53,10 @@ or test leaves the live install untouched (`--skip-tests` to bypass).
 | `--manifest FILE` | env `COMPONENTS_MANIFEST`, else `~/.config/components/components.conf` |
 | `--register` | off |
 | `--skip-tests` | off: tests run before every install |
-| `--print-config` | print how to register in Codex / ChatGPT, the Claude app and Cursor, then exit |
+| `--print-config` | print how to register in Codex / ChatGPT, the Claude app and Cursor, then exit; with `--http`, for the shared server (Claude Code too) |
+| `--http` | also install or restart the shared server's launchd agent (below) |
+| `--http-restart` | no build: rewrite the agent from this shell's env and restart the server |
+| `--http-uninstall` | no build: stop and remove the agent; the token is kept |
 
 Safety:
 - The installer refuses an install dir inside the source tree, `/`, `$HOME`, or
@@ -80,6 +83,51 @@ because every registration points at that absolute path. Restart each app
 after changing it. Re-run it after changing the default `node`
 in the manifest, because the registration points at that node's absolute path.
 
+## One shared server (--http)
+
+Each stdio registration starts its own toolshelf process per app session, and
+an old process keeps running old code until the app reconnects (its replies
+then say "reconnect toolshelf"). With `--http`, toolshelf runs once, as a
+launchd agent, and every install restarts it, so every app is on the current
+code.
+
+```bash
+./install.sh --http                 # install + start (or restart) the agent
+./install.sh --print-config --http  # how to point each app at it
+./install.sh --http --register      # Claude Code, both configs, over HTTP
+curl -s 127.0.0.1:7341/health       # {"status":"ok","active":0,"pid":…}
+./install.sh --http-restart         # after changing the proxy: no build
+./install.sh --http-uninstall       # back to stdio: then --register
+```
+
+- **Server:** `dist/index.js --http`, stateless Streamable HTTP on
+  `http://127.0.0.1:7341/mcp` (`--port` / `TOOLSHELF_HTTP_PORT`).
+- **Agent:** `~/Library/LaunchAgents/com.toolshelf.mcp.plist`, made from
+  `launchd/com.toolshelf.mcp.plist.in`. It sets `KeepAlive`, `RunAtLoad` and
+  `ProcessType Interactive`, and logs to `~/.local/state/toolshelf/http.log`.
+  Its environment (proxy, OTLP endpoint, non-default paths) is taken from the
+  shell that runs `install.sh`, never from the calling app.
+- **Restart:** `install.sh` reports how many calls are running, then sends
+  SIGTERM. The server refuses new calls (503), lets running ones finish (up to
+  `TOOLSHELF_HTTP_DRAIN_SEC`, default 900 s), and exits. launchd starts the new
+  code, and `install.sh` waits until a new pid answers `/health`. If the plist
+  changed, it does bootout + bootstrap instead.
+- **Security:**
+  - 127.0.0.1 only, and the `Host` header must name it.
+  - Requests that carry an `Origin` header (web pages) are refused.
+  - Every `/mcp` request needs the bearer token in `~/.config/toolshelf/token`
+    (0600, made on first start). Sandboxed `run`s can't read it.
+- **No app config holds the token:**
+  - Claude Code connects over HTTP with `headersHelper` = `bin/toolshelf-headers`,
+    which reads the file on every connect.
+  - Codex (CLI and ChatGPT app), the Claude app and Cursor start
+    `dist/index.js --bridge --client NAME`, a stdio → HTTP forwarder that reads
+    the token file itself.
+- **Rotate the token:** delete the file, then `./install.sh --http-restart`.
+
+Design and rollback: dotfiles `Docs/AgentComponents.md`, "toolshelf as one
+local server".
+
 ## Development
 
 ```bash
@@ -101,6 +149,11 @@ blocklist and state, so your real ones are never read or written.
 | `project.test.mjs` | what counts as a project (markers, private dirs, symlinks), `.toolsrc`, proxy |
 | `sandbox.test.mjs` | real `sandbox-exec` runs: writes, secrets, env, network, `$TMPDIR`, timeout, tail, logs |
 | `server.test.mjs` | the MCP server over stdio: tools, blocked `run`, `request_component`, the sandbox note |
+| `http.test.mjs` | `--http`: token, Host/Origin/auth refusals, `/health`, MCP over HTTP, `--bridge`, SIGTERM drain |
+| `launchd.test.mjs` | the launchd agent's rendering: env from install time, escaping, `plutil -lint` |
+| `install-http.test.mjs` | `install.sh --http-restart/--http-uninstall` against a fake `launchctl` and LaunchAgents dir |
+| `print-config.test.mjs` | `--print-config` (stdio and `--http`), quoting, the headers helper, no token printed |
+| `stale.test.mjs` | the "reconnect toolshelf" note after an install |
 
 The real-sandbox tests skip themselves when they run inside toolshelf's own
 sandbox (an agent's `run`), since `sandbox-exec` can't nest; run `npm test`
@@ -119,6 +172,10 @@ from a terminal for the full suite.
 | `TOOLSHELF_PROXY` | `$https_proxy`, else `http://127.0.0.1:3128` (must be localhost) |
 | `TOOLSHELF_HOME` (install.sh only, same as `--prefix`) | `<components>/toolshelf-mcp` |
 | `TOOLSHELF_OTLP_ENDPOINT` | `http://127.0.0.1:4318` (OTLP/HTTP, e.g. a local SigNoz); `off` disables telemetry |
+| `TOOLSHELF_HTTP_PORT` | `7341` (`--http`, `--bridge`, install.sh's `/health` checks) |
+| `TOOLSHELF_HTTP_DRAIN_SEC` | `900`: how long SIGTERM waits for running calls; the agent's `ExitTimeOut` is this + 60 |
+| `TOOLSHELF_TOKEN_FILE` | `$XDG_CONFIG_HOME/toolshelf/token` |
+| `TOOLSHELF_BRIDGE_RETRY_SEC` | `30`: how long `--bridge` retries while the server restarts |
 
 ## Telemetry
 
