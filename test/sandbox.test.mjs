@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DIST, IN_SANDBOX, makeProject, put, setupHome } from "./helpers.mjs";
 
 const skip = IN_SANDBOX ? "sandbox-exec can't run inside toolshelf's own sandbox; run npm test from a terminal" : false;
@@ -209,19 +209,20 @@ test("mobile: ~/.android writable for every run; IOS=build/device open only name
   const d = s.iosExtras("device");
   assert.ok(b.writes.includes(join(X, "DerivedData")) && b.writes.includes(join(L, "Caches", "org.swift.swiftpm")));
   assert.ok(!b.reads.includes(join(L, "Keychains")) && !b.unixSockets, "build: no signing, no devices");
-  // The per-user temp dir holds other apps' temp files (and this test's home):
-  // only Xcode's result bundles there, never the whole folder.
+  // The per-user temp dir: Xcode's tools write there under many names (result
+  // bundles, NSIRD_*, swbuild.tmp.*, actool UUIDs, Untitled-*.uicatalog,
+  // ibtoold-<pid>), so IOS= runs may write anywhere below it (2026-12-11), but
+  // only by a write regex: it's never added to the read exceptions.
   const userTmp = realpathSync(spawnSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf-8" }).stdout.trim()).replace(/\/$/, "");
-  assert.ok(![...b.writes, ...b.reads].some((p) => userTmp === p || userTmp.startsWith(p + "/")), "temp dir not opened whole");
+  assert.ok(![...b.writes, ...b.reads].some((p) => userTmp === p || userTmp.startsWith(p + "/")), "temp dir only via the write regex");
   const rb = { test: (p) => b.writeRegexes.some((r) => new RegExp(r).test(p)) };
-  assert.ok(rb.test(`${userTmp}/ResultBundle_2026-07-12_22-40-0012.xcresult/Info.plist`));
-  // Foundation's safe-save folders (from the sandbox log, 2026-12-08)
-  assert.ok(rb.test(`${userTmp}/TemporaryItems/NSIRD_xcodebuild_iPf6Za/LogStoreManifest.plist`));
-  assert.ok(rb.test(`${userTmp}/TemporaryDirectory.Dxj0Bw`));
-  assert.ok(rb.test(`${userTmp}/swbuild.tmp.utN4ofKF/x`), "Swift Build's scratch folders");
-  assert.ok(!rb.test(`${userTmp}/TemporaryItems/other-app-file`), "only NSIRD_* folders in TemporaryItems");
+  for (const p of ["ResultBundle_2026-07-12_22-40-0012.xcresult/Info.plist", "TemporaryItems/NSIRD_xcodebuild_iPf6Za/x",
+    "swbuild.tmp.utN4ofKF/x", "318AF0DF-F9EF-4546-B824-E3ED6B0B26D0", "Untitled-cyUZ60zc.uicatalog", "ibtoold-29850/IB"]) {
+    assert.ok(rb.test(`${userTmp}/${p}`), p);
+  }
+  assert.ok(!rb.test(userTmp) && !rb.test(`${dirname(userTmp)}/C-other`), "not the folder itself or its siblings");
+  assert.deepEqual(s.iosExtras("").writeRegexes, undefined, "no IOS=: the temp dir stays read-only");
   assert.ok(b.reads.includes(join(env.home, "Library", "Developer", "DVTDownloads")), "Xcode's downloaded components readable");
-  assert.ok(!rb.test(`${userTmp}/other-app-file`) && !rb.test(`${userTmp}/x/ResultBundle_a.xcresult`));
   assert.ok(d.reads.includes(join(L, "Keychains")) && d.unixSockets.includes("/private/var/run/usbmuxd"));
   for (const x of [b, d]) {
     const all = [...x.writes, ...x.reads];
