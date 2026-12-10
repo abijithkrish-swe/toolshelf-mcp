@@ -178,3 +178,31 @@ test("a sandboxed run: check → prepare → exec, exit code, no output", { skip
   // The command is recorded; its output never is.
   assert.doesNotMatch(JSON.stringify(received.traces.at(-1)), /fake 1\.2\.3 secret-looking-output/);
 });
+
+test("withCaller: spans from concurrent callers carry their own resource (HTTP mode)", async () => {
+  const { withCaller, flush } = await import(join(DIST, "telemetry.js"));
+  const saved = process.env.TOOLSHELF_OTLP_ENDPOINT;
+  process.env.TOOLSHELF_OTLP_ENDPOINT = `http://127.0.0.1:${receiver.address().port}`;
+  try {
+    const before = received.traces.length;
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    await Promise.all(
+      [["cursor", undefined], ["claude-code", "myclaude"]].map(([client, config]) =>
+        withCaller({ "agent.client": client, "agent.config": config }, async () => {
+          await tick(); // the context must survive awaits
+          startSpan(`call-${client}`).end();
+        }),
+      ),
+    );
+    await flush();
+    await waitTraces(before + 1);
+    const groups = received.traces.slice(before).flatMap((t) => t.resourceSpans);
+    const owner = (name) => groups.find((g) => g.scopeSpans[0].spans.some((s) => s.name === name)).resource.attributes;
+    assert.equal(attr(owner("call-cursor"), "agent.client"), "cursor");
+    assert.equal(attr(owner("call-cursor"), "agent.config"), undefined);
+    assert.equal(attr(owner("call-claude-code"), "agent.config"), "myclaude");
+    assert.equal(attr(owner("call-claude-code"), "service.name"), "toolshelf");
+  } finally {
+    process.env.TOOLSHELF_OTLP_ENDPOINT = saved;
+  }
+});

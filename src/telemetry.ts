@@ -12,6 +12,7 @@
 // - Commands are recorded (like Claude Code's tool details and Codex's tool
 //   arguments); command OUTPUT never is. It stays in the run log on disk.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { randomBytes } from "node:crypto";
@@ -61,6 +62,18 @@ export function setClient(name?: string, version?: string): void {
   }
 }
 
+/**
+ * The shared HTTP server (http.ts) serves several apps at once, so the caller
+ * can't live in the process-wide resource. Each request runs inside
+ * withCaller(); spans and events take their resource from it when created.
+ * In stdio mode nothing is set and the process-wide resource applies.
+ */
+const caller = new AsyncLocalStorage<Attrs>();
+export function withCaller<T>(attrs: Attrs, fn: () => T): T {
+  return caller.run(attrs, fn);
+}
+const currentResource = (): Attrs => ({ ...resource, ...(caller.getStore() ?? {}) });
+
 /** The program a command starts with, for grouping: `cd x && FOO=1 mvn -q test` → mvn. */
 export function commandName(command: string): string {
   for (const part of command.split(/&&|\|\||;|\||\n/)) {
@@ -85,6 +98,8 @@ interface FinishedSpan {
   end: bigint;
   attrs: Attrs;
   status?: { code: 1 | 2; message?: string };
+  /** resource (who sent it) when the span ended */
+  res?: Attrs;
 }
 
 interface LogRecord {
@@ -94,6 +109,7 @@ interface LogRecord {
   attrs: Attrs;
   traceId?: string;
   spanId?: string;
+  res?: Attrs;
 }
 
 const pendingSpans: FinishedSpan[] = [];
@@ -144,6 +160,7 @@ export class Span {
       attrs: { "event.name": name, ...attrs },
       traceId: this.traceId,
       spanId: this.spanId,
+      res: currentResource(),
     });
     return this;
   }
@@ -161,6 +178,7 @@ export class Span {
       end: nowNs(),
       attrs: this.attrs,
       status: this.status,
+      res: currentResource(),
     });
   }
 
@@ -208,15 +226,26 @@ export function otlpAttrs(attrs: Attrs): { key: string; value: OtlpValue }[] {
 
 const scope = { name: "toolshelf", version: VERSION };
 
+/** Items grouped by their resource (one group per caller), in first-seen order. */
+function byResource<T extends { res?: Attrs }>(items: T[]): [Attrs, T[]][] {
+  const groups = new Map<string, [Attrs, T[]]>();
+  for (const it of items) {
+    const res = it.res ?? resource;
+    const key = JSON.stringify(Object.entries(res).sort());
+    if (!groups.has(key)) groups.set(key, [res, []]);
+    groups.get(key)![1].push(it);
+  }
+  return [...groups.values()];
+}
+
 export function encodeTraces(spans: FinishedSpan[]): object {
   return {
-    resourceSpans: [
-      {
-        resource: { attributes: otlpAttrs(resource) },
+    resourceSpans: byResource(spans).map(([res, group]) => ({
+        resource: { attributes: otlpAttrs(res) },
         scopeSpans: [
           {
             scope,
-            spans: spans.map((s) => ({
+            spans: group.map((s) => ({
               traceId: s.traceId,
               spanId: s.spanId,
               ...(s.parentSpanId ? { parentSpanId: s.parentSpanId } : {}),
@@ -229,20 +258,18 @@ export function encodeTraces(spans: FinishedSpan[]): object {
             })),
           },
         ],
-      },
-    ],
+      })),
   };
 }
 
 export function encodeLogs(logs: LogRecord[]): object {
   return {
-    resourceLogs: [
-      {
-        resource: { attributes: otlpAttrs(resource) },
+    resourceLogs: byResource(logs).map(([res, group]) => ({
+        resource: { attributes: otlpAttrs(res) },
         scopeLogs: [
           {
             scope,
-            logRecords: logs.map((l) => ({
+            logRecords: group.map((l) => ({
               timeUnixNano: String(l.time),
               observedTimeUnixNano: String(l.time),
               severityNumber: l.severity.number,
@@ -253,8 +280,7 @@ export function encodeLogs(logs: LogRecord[]): object {
             })),
           },
         ],
-      },
-    ],
+      })),
   };
 }
 

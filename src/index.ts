@@ -37,6 +37,12 @@ const execFileAsync = promisify(execFile);
 // Server
 // ---------------------------------------------------------------------------
 
+/**
+ * A toolshelf MCP server with every tool registered. stdio mode builds one;
+ * HTTP mode (http.ts, stateless) builds one per request, so concurrent
+ * clients never share JSON-RPC state.
+ */
+export function buildServer(): McpServer {
 const server = new McpServer(
   {
     name: "toolshelf",
@@ -279,12 +285,30 @@ server.tool(
       "toolshelf.command.name": commandName(args.command),
       "toolshelf.timeout_s": args.timeout_seconds ?? 600,
     });
+    // Long builds: a progress heartbeat every 30 s when the client asked for
+    // progress, so it knows the run is alive (and clients that reset their
+    // tool timeout on progress don't give up on a 20-minute Gradle build).
+    const token = extra?._meta?.progressToken;
+    const started = Date.now();
+    const beat =
+      token === undefined
+        ? undefined
+        : setInterval(() => {
+            const s = Math.round((Date.now() - started) / 1000);
+            extra
+              .sendNotification({
+                method: "notifications/progress",
+                params: { progressToken: token, progress: s, message: `running for ${s}s: ${commandName(args.command)}` },
+              })
+              .catch(() => undefined);
+          }, 30_000);
     try {
       const result = await runTool(args, span);
       if (result.isError) span.error(result.content[0]?.text.split("\n")[0] ?? "error");
       else span.ok();
       return result;
     } finally {
+      if (beat) clearInterval(beat);
       span.end();
       void flush();
     }
@@ -580,11 +604,22 @@ async function cmd(bin: string, args: string[]): Promise<{ ok: boolean; out: str
   }
 }
 
+return server;
+} // buildServer
+
 // ---------------------------------------------------------------------------
-// Start
+// Start: stdio (default, one process per client) or --http (one shared
+// local server, http.ts). Docs/AgentComponents.md, "toolshelf as one local server".
 // ---------------------------------------------------------------------------
 
 async function main() {
+  const argv = process.argv.slice(2);
+  if (argv.includes("--http")) {
+    const { serveHttp, httpOptionsFrom } = await import("./http.js");
+    await serveHttp(buildServer, httpOptionsFrom(argv));
+    return;
+  }
+  const server = buildServer();
   const transport = new StdioServerTransport();
   // Label telemetry with the client (claude-code, codex-mcp-client, cursor …)
   server.server.oninitialized = () => {

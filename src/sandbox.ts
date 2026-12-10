@@ -70,6 +70,7 @@ const PROJECT_MARKERS = [
 const SECRET_PATHS = [
   ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud",
   ".config/secrets", ".config/gh", ".config/docker", ".config/npm",
+  ".config/toolshelf", // the HTTP server's token: a build mustn't call toolshelf itself
   ".config/claude-personal", ".claude", ".claude.json", ".netrc", ".git-credentials",
   ".codex", // Codex / ChatGPT app: auth.json holds login tokens; config, rules, sessions
 
