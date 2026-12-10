@@ -6,6 +6,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 
 import { XDG_CONFIG_HOME } from "./paths.js";
+import { setRestartsItself } from "./stale.js";
 import { flush, withCaller, type Attrs } from "./telemetry.js";
 
 // ---------------------------------------------------------------------------
@@ -136,6 +137,7 @@ function readBody(req: IncomingMessage): Promise<unknown> {
 
 export async function serveHttp(build: () => McpServer, opts: HttpOptions): Promise<void> {
   const token = loadOrCreateToken(opts.tokenFile);
+  setRestartsItself();
   let active = 0;
   let draining = false;
 

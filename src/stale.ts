@@ -28,13 +28,33 @@ export function staleChecker(file: string): () => boolean {
 
 const startedAt = new Date();
 const isStale = staleChecker(fileURLToPath(new URL("./index.js", import.meta.url)));
+let restartsItself = false;
+
+/**
+ * The shared --http server: install.sh restarts it once running calls end, and
+ * clients reconnect on their own (stateless), so a reconnect wouldn't help.
+ */
+export function setRestartsItself(): void {
+  restartsItself = true;
+}
+
+/** The note for a process whose install was replaced. */
+export function staleText(httpServer: boolean, started: Date): string {
+  if (httpServer) {
+    return (
+      `\n\n[toolshelf] A newer toolshelf was installed after this server started ` +
+      `(${started.toLocaleString()}). The shared server restarts on the new version as soon as ` +
+      `running calls finish; nothing to do.`
+    );
+  }
+  return (
+    `\n\n[toolshelf] A newer toolshelf was installed after this connection started ` +
+    `(${started.toLocaleString()}). This reply came from the old version. Tell the user to ` +
+    `reconnect toolshelf: /mcp in Claude Code, toggle it in Cursor's MCP settings, restart Codex.`
+  );
+}
 
 /** The note to append to a reply, or "" while this process is current. */
 export function staleNotice(): string {
-  if (!isStale()) return "";
-  return (
-    `\n\n[toolshelf] A newer toolshelf was installed after this connection started ` +
-    `(${startedAt.toLocaleString()}). This reply came from the old version. Tell the user to ` +
-    `reconnect toolshelf: /mcp in Claude Code, toggle it in Cursor's MCP settings, restart Codex.`
-  );
+  return isStale() ? staleText(restartsItself, startedAt) : "";
 }

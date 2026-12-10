@@ -18,11 +18,20 @@
 #                      ChatGPT, Claude app, Cursor), with this machine's paths
 #   --skip-tests       don't run the test suite before installing (it runs in a
 #                      fake $HOME and takes a few seconds; a failure aborts)
+#   --http             also run toolshelf as one shared local server (launchd
+#                      agent com.toolshelf.mcp, http://127.0.0.1:7341/mcp);
+#                      installs the agent, or restarts it after running calls end
+#   --http-restart     no build: rewrite the agent from this shell's environment
+#                      (proxy, OTLP endpoint) and restart the installed server
+#   --http-uninstall   no build: stop and remove the agent (the token is kept)
 #   -h, --help         show this help
 #
 # Other apps are registered by hand from --print-config: you see each change.
 # It is printed after the first install and whenever the node path changes
 # (every registration points at that absolute path).
+#
+# Without --http, an agent that is already loaded is restarted too, so the
+# shared server always runs the code just installed.
 #
 # Env fallbacks: TOOLSHELF_HOME (= --prefix), COMPONENTS, COMPONENTS_MANIFEST.
 # The components root and manifest are passed to the server at registration,
@@ -54,6 +63,8 @@ MANIFEST=${COMPONENTS_MANIFEST:-$HOME/.config/components/components.conf}
 REGISTER=false
 RUN_TESTS=true
 PRINT_ONLY=false
+HTTP=false
+HTTP_ACTION=""   # restart | uninstall (no build)
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -66,11 +77,130 @@ while [ $# -gt 0 ]; do
     --register)     REGISTER=true ;;
     --skip-tests)   RUN_TESTS=false ;;
     --print-config) PRINT_ONLY=true ;;
+    --http)         HTTP=true ;;
+    --http-restart|--http-uninstall)
+      [ -z "$HTTP_ACTION" ] || die "use one of --http-restart, --http-uninstall"
+      HTTP_ACTION=${1#--http-} ;;
     -h|--help)      usage; exit 0 ;;
     *)              usage >&2; exit 2 ;;
   esac
   shift
 done
+if [ -n "$HTTP_ACTION" ]; then
+  if $HTTP || $REGISTER || $PRINT_ONLY; then
+    die "--http-$HTTP_ACTION doesn't build or register: use it alone (with --prefix/--components/--manifest)"
+  fi
+fi
+
+# --- The shared --http server's launchd agent ---------------------------------
+# Test hooks (never set them for a real install): TOOLSHELF_LAUNCH_AGENTS (the
+# LaunchAgents dir), TOOLSHELF_LAUNCHCTL (a fake launchctl), TOOLSHELF_HTTP_WAIT_SEC.
+LABEL=com.toolshelf.mcp
+LAUNCH_AGENTS=${TOOLSHELF_LAUNCH_AGENTS:-$HOME/Library/LaunchAgents}
+PLIST=$LAUNCH_AGENTS/$LABEL.plist
+LAUNCHCTL=${TOOLSHELF_LAUNCHCTL:-launchctl}
+HTTP_PORT=${TOOLSHELF_HTTP_PORT:-7341}
+DRAIN=${TOOLSHELF_HTTP_DRAIN_SEC:-900}
+SERVICE=gui/$(id -u)/$LABEL
+TOKEN_FILE=${TOOLSHELF_TOKEN_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/toolshelf/token}
+
+agent_loaded() { "$LAUNCHCTL" print "$SERVICE" >/dev/null 2>&1; }
+# /health answers without the token: {"status":"ok","active":0,"pid":123}
+health() { curl -s --noproxy '*' -m 2 "http://127.0.0.1:$HTTP_PORT/health" 2>/dev/null || true; }
+health_field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\{0,1\}\([a-z0-9]*\).*/\1/p"; }
+
+# Wait until a server other than pid $1 answers /health.
+wait_new_server() {
+  old=$1
+  limit=${TOOLSHELF_HTTP_WAIT_SEC:-$((DRAIN + 120))}
+  waited=0
+  while [ "$waited" -lt "$limit" ]; do
+    pid=$(health_field "$(health)" pid)
+    if [ -n "$pid" ] && [ "$pid" != "$old" ]; then
+      echo "==> toolshelf server is up: http://127.0.0.1:$HTTP_PORT/mcp (pid $pid)"
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  die "the server did not answer on http://127.0.0.1:$HTTP_PORT/health after ${limit}s; see $LOG and: $LAUNCHCTL print $SERVICE"
+}
+
+# Say what a stop waits for: the server drains running calls (builds) first.
+announce_stop() {
+  h=$(health)
+  OLD_PID=$(health_field "$h" pid)
+  active=$(health_field "$h" active)
+  if [ -n "$active" ] && [ "$active" -gt 0 ]; then
+    echo "    $active call(s) still running (pid $OLD_PID): the restart waits for them, up to ${DRAIN}s."
+    echo "    Apps get 'restarting, retry' meanwhile."
+  fi
+}
+
+http_uninstall() {
+  if agent_loaded; then
+    announce_stop
+    echo "==> Stopping $SERVICE"
+    "$LAUNCHCTL" bootout "$SERVICE" || die "launchctl bootout $SERVICE failed"
+  fi
+  if [ -f "$PLIST" ]; then
+    rm -f "$PLIST"
+    echo "==> Removed $PLIST"
+  else
+    echo "    no agent at $PLIST"
+  fi
+  echo "    The token stays in $TOKEN_FILE (delete it to make a new one on the next start)."
+  echo "    Back to stdio: ./install.sh --register, and restore the 'command' entries in Codex and Cursor (--print-config)."
+}
+
+# Write the agent from the installed copy and (re)start it.
+http_setup() {
+  [ -f "$TARGET/dist/launchd.js" ] || die "$TARGET has no dist/launchd.js: install first (./install.sh --http)"
+  state=${XDG_STATE_HOME:-$HOME/.local/state}
+  LOG=$state/toolshelf/http.log
+  mkdir -p "$LAUNCH_AGENTS" "$state/toolshelf"
+  node "$TARGET/dist/launchd.js" \
+    --template "$TARGET/launchd/$LABEL.plist.in" --node "$NODE_BIN/node" \
+    --server "$TARGET/dist/index.js" --components "$COMPONENTS" --manifest "$MANIFEST" > "$PLIST.new" \
+    || { rm -f "$PLIST.new"; die "could not write the launchd agent"; }
+  changed=true
+  if cmp -s "$PLIST.new" "$PLIST"; then changed=false; fi
+  mv "$PLIST.new" "$PLIST"
+  chmod 644 "$PLIST"
+  OLD_PID=""
+  if agent_loaded; then
+    announce_stop
+    if $changed; then
+      # launchd keeps the job's old definition until it is booted out.
+      echo "==> The agent changed: reloading $SERVICE"
+      "$LAUNCHCTL" bootout "$SERVICE" || die "launchctl bootout $SERVICE failed"
+      n=0
+      while agent_loaded; do
+        [ "$n" -lt "$((DRAIN + 120))" ] || die "$SERVICE did not stop"
+        sleep 1
+        n=$((n + 1))
+      done
+      "$LAUNCHCTL" bootstrap "gui/$(id -u)" "$PLIST" || die "launchctl bootstrap failed"
+    else
+      # SIGTERM: the server drains, exits 0, and KeepAlive starts the new code.
+      # (Not `kickstart -k`: its man page doesn't say it waits for ExitTimeOut.)
+      echo "==> Restarting $SERVICE"
+      # Not running (crashed, throttled): start it.
+      "$LAUNCHCTL" kill TERM "$SERVICE" 2>/dev/null || "$LAUNCHCTL" kickstart "$SERVICE" \
+        || die "launchctl could not restart $SERVICE"
+    fi
+  else
+    echo "==> Starting $SERVICE ($PLIST)"
+    "$LAUNCHCTL" bootstrap "gui/$(id -u)" "$PLIST" || die "launchctl bootstrap failed"
+  fi
+  wait_new_server "$OLD_PID"
+  echo "    log: $LOG"
+}
+
+if [ "$HTTP_ACTION" = uninstall ]; then
+  http_uninstall
+  exit 0
+fi
 
 COMPONENTS=$(abspath "$COMPONENTS")
 MANIFEST=$(abspath "$MANIFEST")
@@ -140,6 +270,11 @@ if $PRINT_ONLY; then
   print_config
   exit 0
 fi
+if [ "$HTTP_ACTION" = restart ]; then
+  [ -f "$TARGET/INSTALLED" ] || die "no toolshelf install at $TARGET"
+  http_setup
+  exit 0
+fi
 # Registrations point at the node path; when it changes, they all need redoing.
 OLD_NODE=$(sed -n 's/^node=//p' "$TARGET/INSTALLED" 2>/dev/null || true)
 
@@ -154,7 +289,7 @@ STAGE=$(mktemp -d "$(dirname "$TARGET")/.toolshelf-mcp.stage.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 
 echo "==> Copying source to staging"
-for f in package.json package-lock.json tsconfig.json README.md install.sh src config test; do
+for f in package.json package-lock.json tsconfig.json README.md install.sh src config launchd test; do
   cp -R "$SRC/$f" "$STAGE/"
 done
 
@@ -201,6 +336,14 @@ mv "$STAGE" "$TARGET"
 trap - EXIT
 rm -rf "$TARGET.old"
 echo "==> Installed $REV to $TARGET"
+
+# --- The shared server: install it (--http), or restart it when it's loaded ---
+if $HTTP; then
+  http_setup
+elif agent_loaded; then
+  echo "==> The shared server ($SERVICE) is loaded: restarting it on the new code"
+  http_setup
+fi
 
 # --- Register ---------------------------------------------------------------
 if $REGISTER; then

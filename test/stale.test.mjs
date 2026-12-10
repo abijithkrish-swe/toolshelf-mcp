@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DIST } from "./helpers.mjs";
 
-const { staleChecker, staleNotice } = await import(`${DIST}/stale.js`);
+const { staleChecker, staleNotice, staleText } =await import(`${DIST}/stale.js`);
 const dir = mkdtempSync(join(tmpdir(), "toolshelf-stale-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -34,4 +34,11 @@ test("staleChecker: a missing file (mid-swap) isn't treated as an update", () =>
 
 test("staleNotice: empty while this process is current", () => {
   assert.equal(staleNotice(), "");
+});
+
+test("staleText: stdio asks for a reconnect; the shared --http server restarts itself", () => {
+  const t = new Date(2026, 11, 11);
+  assert.match(staleText(false, t), /reconnect toolshelf: \/mcp in Claude Code/);
+  assert.match(staleText(true, t), /restarts on the new version .* nothing to do/);
+  assert.doesNotMatch(staleText(true, t), /reconnect/);
 });
