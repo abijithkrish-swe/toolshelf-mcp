@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  toolshelf as one shared local MCP server (toolshelf-mcp, install.sh --http).
+  Made by install.sh from launchd/com.toolshelf.mcp.plist.in: edits here are
+  overwritten on the next install. The environment is toolshelf's own, taken
+  at install time, never the calling app's.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@NODE@</string>
+    <string>@SERVER@</string>
+    <string>--http</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <!-- Builds need CPU: no background throttling. -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <!-- SIGTERM drains running calls first (TOOLSHELF_HTTP_DRAIN_SEC): no SIGKILL before that. -->
+  <key>ExitTimeOut</key>
+  <integer>@EXIT_TIMEOUT@</integer>
+  <key>StandardOutPath</key>
+  <string>@LOG@</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+@ENVIRONMENT@
+  </dict>
+</dict>
+</plist>
