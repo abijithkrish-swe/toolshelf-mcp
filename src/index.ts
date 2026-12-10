@@ -21,6 +21,7 @@ import {
   type VersionEntry,
 } from "./components.js";
 import { loadBlocklist, matchBlocklist, recordBlocked } from "./blocklist.js";
+import { guideActive } from "./mode.js";
 import { readToolsrc } from "./toolsrc.js";
 import { ANDROID_SDK, DEFAULT_TAIL_KB, androidEnv, runSandboxed, sandboxDenied, validateProject } from "./sandbox.js";
 import { runDocker } from "./docker.js";
@@ -310,6 +311,20 @@ async function runTool(
       // Docker runs are isolated from the host's tools, so the blocklist
       // (which protects them) applies to sandbox mode only.
       const rule = mode === "docker" ? undefined : matchBlocklist(loadBlocklist(), command);
+      // Guide mode (the user's toolshelf_mode): note it for the morning report
+      // and run it anyway, unless the rule is [always].
+      if (rule && !rule.always && guideActive(cwd)) {
+        recordBlocked(rule, command, cwd, true);
+        span.set({ "toolshelf.guide_allowed": true, "toolshelf.block_reason": rule.reason });
+        span.event("toolshelf.guide_allowed", `Allowed in guide mode: ${rule.reason}`, {
+          "toolshelf.block_reason": rule.reason,
+          "toolshelf.command": command,
+          "toolshelf.command.name": commandName(command),
+          "toolshelf.project": basename(cwd.replace(/\/+$/, "")),
+          "toolshelf.source": "run",
+        });
+        return undefined;
+      }
       if (rule) {
         recordBlocked(rule, command, cwd);
         s.error("blocked");

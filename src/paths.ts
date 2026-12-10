@@ -18,6 +18,11 @@ export const XDG_STATE_HOME = xdg("XDG_STATE_HOME", ".local/state");
 export const BLOCKLIST_PATH =
   process.env.TOOLSHELF_BLOCKLIST || join(XDG_CONFIG_HOME, "agents", "blocklist.txt");
 
+/** Guide/bouncer mode, written only by the user's `toolshelf_mode` (zsh). Read when used. */
+export function modePath(): string {
+  return process.env.TOOLSHELF_MODE_FILE || join(process.env.XDG_CONFIG_HOME || join(HOME, ".config"), "agents", "mode");
+}
+
 /** The agent rules (dotfiles DotFiles/config/agents/AGENTS.md), sent as server instructions. */
 export const AGENTS_MD_PATH =
   process.env.TOOLSHELF_AGENTS_MD || join(XDG_CONFIG_HOME, "agents", "AGENTS.md");

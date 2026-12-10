@@ -13,9 +13,19 @@ const BREW = ["br", "ew"].join("") + " install";
 
 test("loads rules with reasons; comments and blank lines ignored", () => {
   const rules = b.loadBlocklist();
-  assert.equal(rules.length, 2);
+  assert.equal(rules.length, 4);
   assert.equal(rules[0].reason, "Homebrew changes system tools");
   assert.equal(rules[0].line, 2);
+  assert.equal(rules[0].always, false);
+});
+
+test("[always] rules: tag stripped from the reason; they win over earlier ordinary matches", () => {
+  const rules = b.loadBlocklist();
+  const always = rules.find((r) => r.always);
+  assert.equal(always.reason, "test: a rule guide mode keeps");
+  const hit = b.matchBlocklist(rules, "faketool install x && fakeroot");
+  assert.equal(hit.always, true, "the [always] rule is reported even though an ordinary rule matched first");
+  assert.equal(b.matchBlocklist(rules, "faketool install x").always, false);
 });
 
 test("a line without ## gets a default reason", () => {

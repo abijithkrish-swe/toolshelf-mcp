@@ -1,7 +1,7 @@
 // End to end over MCP: start dist/index.js as an agent would (stdio) and call tools.
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -101,6 +101,37 @@ test("run refuses blocklisted commands and logs the attempt", async () => {
   const rec = JSON.parse(readFileSync(join(env.state, "blocked.jsonl"), "utf-8").trim().split("\n").pop());
   assert.equal(rec.source, "run");
   assert.equal(rec.cwd, project);
+});
+
+test("guide mode: ordinary rules are noted and the run goes ahead; [always] rules still block", async () => {
+  const modeFile = join(env.home, ".config", "agents", "mode");
+  mkdirSync(join(env.home, ".config", "agents"), { recursive: true });
+  const last = () => JSON.parse(readFileSync(join(env.state, "blocked.jsonl"), "utf-8").trim().split("\n").pop());
+  try {
+    writeFileSync(modeFile, `mode=guide\nuntil=${Math.floor(Date.now() / 1000) + 3600}\n`);
+    let r = await call("run", { command: "echo guide-ok # faketool install x", cwd: project });
+    assert.doesNotMatch(r.text, /^Blocked/, "not blocked in guide mode");
+    if (!IN_SANDBOX) assert.match(r.text, /guide-ok/, "and it ran"); // sandbox-exec can't nest in toolshelf's own sandbox
+    assert.equal(last().guide, true);
+    assert.equal(last().action, "allowed");
+
+    r = await call("run", { command: "echo no # fakeroot", cwd: project });
+    assert.equal(r.error, true);
+    assert.match(r.text, /^Blocked: test: a rule guide mode keeps/);
+
+    // limited to another project: this one is back in bouncer mode
+    writeFileSync(modeFile, `mode=guide\nuntil=${Math.floor(Date.now() / 1000) + 3600}\nproject=/somewhere/else\n`);
+    r = await call("run", { command: "echo x # faketool install x", cwd: project });
+    assert.equal(r.error, true);
+
+    // expired: bouncer
+    writeFileSync(modeFile, `mode=guide\nuntil=${Math.floor(Date.now() / 1000) - 60}\n`);
+    r = await call("run", { command: "echo x # faketool install x", cwd: project });
+    assert.equal(r.error, true);
+    assert.equal(last().guide, undefined);
+  } finally {
+    rmSync(modeFile, { force: true });
+  }
 });
 
 test("run: network applies to docker mode only", async () => {

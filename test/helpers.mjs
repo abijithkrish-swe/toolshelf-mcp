@@ -31,6 +31,8 @@ ghost 9.9 default
 export const BLOCKLIST = `# test blocklist
 (^|[;&|(\\s])brew\\s+install ## Homebrew changes system tools
 npm\\s+(i|install)\\s+(-g|--global) ## global package installs
+faketool\\s+install ## test: an ordinary rule (guide mode notes it)
+fakeroot\\b ## [always] test: a rule guide mode keeps
 `;
 
 export const AGENTS_MD = "# Test rules\n\n1. Do the test thing.\n2. Do not do the other thing.\n";
