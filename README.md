@@ -124,6 +124,24 @@ curl -s 127.0.0.1:7341/health       # {"status":"ok","active":0,"pid":…}
     `dist/index.js --bridge --client NAME`, a stdio → HTTP forwarder that reads
     the token file itself.
 - **Rotate the token:** delete the file, then `./install.sh --http-restart`.
+- **Setting up each app:** `./install.sh --print-config --http` prints numbered
+  steps with this Mac's paths. It finds every Claude desktop app
+  (`Application Support/Claude*`); one other than `Claude` gets
+  `--config <its suffix>`, e.g. `Claude-Personal` → `--config personal`, so
+  telemetry can tell them apart.
+
+### Other ways to connect (not recommended)
+
+Both put the token somewhere besides the token file:
+
+- **Codex CLI without the bridge:** in `[mcp_servers.toolshelf]`, set
+  `url = "http://127.0.0.1:7341/mcp"`, `bearer_token_env_var = "TOOLSHELF_TOKEN"`
+  and `http_headers = { "X-Toolshelf-Client" = "codex" }`, then export
+  `TOOLSHELF_TOKEN` in the shell that starts codex. The ChatGPT app reads the
+  same file but not your shell's environment, so it then fails with 401.
+- **Cursor over HTTP:** `"url"` plus `"headers": {"Authorization": "Bearer <token>"}`
+  in `~/.cursor/mcp.json`, which writes the token into that file. Whether
+  Cursor expands `${env:VAR}` there is unverified.
 
 Design and rollback: dotfiles `Docs/AgentComponents.md`, "toolshelf as one
 local server".

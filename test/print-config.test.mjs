@@ -1,5 +1,6 @@
 // install.sh --print-config: the by-hand registration instructions must be
-// correct for this machine's paths (they're pasted into other apps' configs).
+// correct for this machine's paths (they're pasted into other apps' configs),
+// and readable: numbered steps, every line to copy indented by 4 spaces.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -20,57 +21,75 @@ mkdirSync(nodeBin, { recursive: true });
 symlinkSync(process.execPath, join(nodeBin, "node"));
 const prefix = join(env.components, "My Tools", "toolshelf-mcp"); // a space, on purpose
 const server = join(prefix, "dist", "index.js");
+const node = join(nodeBin, "node");
 
-const out = execFileSync("sh", [INSTALL, "--print-config", "--components", env.components,
-  "--manifest", env.manifestPath, "--prefix", prefix], { encoding: "utf-8", env: { ...process.env, PATH: "/usr/bin:/bin" } });
+// Two Claude desktop apps, as on the user's Mac; a folder without a config is ignored.
+const support = join(env.home, "Library", "Application Support");
+put(join(support, "Claude-Personal", "claude_desktop_config.json"), "{}");
+mkdirSync(join(support, "Claude-Empty"), { recursive: true });
+
+const runInstall = (...args) => execFileSync("sh", [INSTALL, ...args, "--components", env.components,
+  "--manifest", env.manifestPath, "--prefix", prefix], {
+  encoding: "utf-8",
+  env: { ...process.env, PATH: "/usr/bin:/bin", HOME: env.home, XDG_CONFIG_HOME: join(env.home, ".config") },
+});
+const out = runInstall("--print-config");
+
+/** The "toolshelf": {…} entries to paste, in order. */
+const entries = (text) => [...text.matchAll(/^    "toolshelf": \{\n[\s\S]*?\n    \}$/gm)]
+  .map((m) => JSON.parse(`{${m[0]}}`).toolshelf);
+/** The lines to copy: indented by 4 spaces (more inside JSON), without the indent. */
+const copyLines = (text) => text.split("\n").filter((l) => l.startsWith("    ")).map((l) => l.slice(4));
+/** Step headings, in order. */
+const steps = (text) => [...text.matchAll(/^(STEP \d+|LAST STEP|IF SOMETHING DOESN'T WORK)\b.*$/gm)].map((m) => m[0]);
 
 test("plain --print-config stays stdio: no bridge, no HTTP", () => {
   assert.doesNotMatch(out, /--bridge|127\.0\.0\.1:7341/);
 });
 
-/** The JSON blocks (lines from "{" to "}" at column 0). */
-const blocks = [...out.matchAll(/^\{\n[\s\S]*?\n\}$/gm)].map((m) => JSON.parse(m[0]));
-
-test("prints instructions for Codex, the Claude app and Cursor, and nothing is installed", () => {
-  assert.match(out, /^Codex — /m);
-  assert.match(out, /^Claude app \(Chat \/ Cowork\) — merge into "mcpServers"/m);
-  assert.match(out, /Application Support\/Claude\/claude_desktop_config\.json/);
-  assert.match(out, /^Cursor — merge into "mcpServers" in ~\/\.cursor\/mcp\.json/m);
+test("stdio: numbered steps for Codex, each Claude app and Cursor; nothing is installed", () => {
+  assert.deepEqual(steps(out), [
+    "STEP 1  Codex: the CLI and Codex in the ChatGPT app",
+    "STEP 2  Claude app (Chat / Cowork)",
+    "STEP 3  Claude app: Claude-Personal",
+    "LAST STEP  Cursor (Grok Build)",
+  ]);
+  assert.ok(out.includes(`    ${join(support, "Claude", "claude_desktop_config.json")}\n`));
+  assert.ok(out.includes(`    ${join(support, "Claude-Personal", "claude_desktop_config.json")}\n`));
+  assert.doesNotMatch(out, /Claude-Empty/);
   assert.match(out, /MyComponentsMCP/);
   assert.doesNotMatch(out, /==> Installing/);
 });
 
-test("the JSON blocks are valid and point at this machine's paths", () => {
-  assert.equal(blocks.length, 2);
-  for (const b of blocks) {
-    assert.deepEqual(b, {
-      mcpServers: {
-        toolshelf: {
-          command: join(nodeBin, "node"),
-          args: [server],
-          env: { COMPONENTS: env.components, COMPONENTS_MANIFEST: env.manifestPath },
-        },
-      },
-    });
-  }
+test("stdio: the entries are valid JSON with this machine's paths", () => {
+  const want = { command: node, args: [server], env: { COMPONENTS: env.components, COMPONENTS_MANIFEST: env.manifestPath } };
+  assert.deepEqual(entries(out), [want, want, want]);
 });
 
-test("the Codex part sets tool approvals: read tools approved, run prompts", () => {
+test("stdio: the Codex part sets tool approvals: read tools approved, run prompts", () => {
   // Without these, Codex in the ChatGPT app denied every toolshelf call at once (2026-11-19).
-  assert.match(out, /^ +default_tools_approval_mode = "approve"/m);
-  assert.match(out, /^ +\[mcp_servers\.toolshelf\.tools\.run\]\n +approval_mode = "prompt"/m);
+  const lines = copyLines(out);
+  assert.ok(lines.includes(`default_tools_approval_mode = "approve"`));
+  const i = lines.indexOf("[mcp_servers.toolshelf.tools.run]");
+  assert.ok(i >= 0, out);
+  assert.equal(lines[i + 1], `approval_mode = "prompt"`);
+});
+
+test("stdio: the Codex commands are quoted for paths with spaces, one command per line", () => {
+  const lines = copyLines(out);
+  assert.ok(lines.some((l) => / mcp remove toolshelf$/.test(l)), out);
+  const add = lines.find((l) => l.includes(" mcp add toolshelf "));
+  assert.ok(add.includes(`--env 'COMPONENTS=${env.components}'`));
+  assert.ok(add.includes(`--env 'COMPONENTS_MANIFEST=${env.manifestPath}'`));
+  assert.ok(add.endsWith(`-- '${node}' '${server}'`), add);
 });
 
 // --- --print-config --http: the shared server ---------------------------------
 const token = "e".repeat(64);
 put(join(env.home, ".config", "toolshelf", "token"), `${token}\n`, 0o600);
-const httpOut = execFileSync("sh", [INSTALL, "--print-config", "--http", "--components", env.components,
-  "--manifest", env.manifestPath, "--prefix", prefix], {
-  encoding: "utf-8",
-  env: { ...process.env, PATH: "/usr/bin:/bin", HOME: env.home, XDG_CONFIG_HOME: join(env.home, ".config") },
-});
-const httpBlocks = [...httpOut.matchAll(/^\{\n[\s\S]*?\n\}$/gm)].map((m) => JSON.parse(m[0]));
-/** The JSON argument of a `claude mcp add-json toolshelf '<json>'` line, unquoted. */
+const httpOut = runInstall("--print-config", "--http");
+const personal = join(env.home, ".config", "claude-personal");
+/** The JSON argument of a `claude mcp add-json toolshelf '<json>' --scope user` line, unquoted. */
 const addJson = (line) => JSON.parse(/add-json toolshelf '(.*)' --scope user$/.exec(line)[1].replace(/'\\''/g, "'"));
 
 test("--http: never prints the token, installs nothing, still names the token file", () => {
@@ -80,27 +99,51 @@ test("--http: never prints the token, installs nothing, still names the token fi
   assert.match(httpOut, /http:\/\/127\.0\.0\.1:7341\/mcp/);
 });
 
-test("--http: Claude Code, both configs, over HTTP with the headers helper (no token in ~/.claude.json)", () => {
-  const lines = httpOut.split("\n").filter((l) => l.includes("claude mcp add-json toolshelf"));
-  assert.equal(lines.length, 2, httpOut);
-  const [main, personal] = lines.map(addJson);
-  const helper = `'${join(prefix, "bin", "toolshelf-headers")}'`;
-  assert.deepEqual(main, { type: "http", url: "http://127.0.0.1:7341/mcp", headersHelper: `${helper} claude-code claude` });
-  assert.equal(personal.headersHelper, `${helper} claude-code myclaude`);
-  assert.ok(lines[1].startsWith(`  CLAUDE_CONFIG_DIR='${join(env.home, ".config", "claude-personal")}' claude mcp remove`));
-  for (const l of lines) assert.match(l, /claude mcp remove toolshelf -s user >\/dev\/null 2>&1;/);
+test("--http: numbered steps, Claude Code first, a troubleshooting part last", () => {
+  assert.deepEqual(steps(httpOut), [
+    "STEP 1  Claude Code: every config (the default, and myclaude's)",
+    "STEP 2  Codex: the CLI and Codex in the ChatGPT app (one file for both)",
+    "STEP 3  Claude app (Chat / Cowork)",
+    "STEP 4  Claude app: Claude-Personal",
+    "LAST STEP  Cursor (Grok Build)",
+    "IF SOMETHING DOESN'T WORK",
+  ]);
+  const lines = copyLines(httpOut);
+  for (const l of ["./install.sh --http --register", "./install.sh --http-restart", "./install.sh --http-uninstall",
+    "curl -s --noproxy '*' http://127.0.0.1:7341/health"]) assert.ok(lines.includes(l), l);
+  // Alternatives that put the token in a config live in the README now
+  assert.doesNotMatch(httpOut, /bearer_token_env_var|Authorization/);
+  assert.match(httpOut, /README\.md, "Other ways to connect"/);
 });
 
-test("--http: Codex, the Claude app and Cursor start the bridge; Codex gets a long tool timeout", () => {
-  const codex = httpOut.split("\n").find((l) => l.includes(" mcp add toolshelf "));
-  assert.ok(codex.endsWith(`-- '${join(nodeBin, "node")}' '${server}' --bridge --client codex`), codex);
-  assert.match(httpOut, /^ +tool_timeout_sec = 3600/m);
-  assert.equal(httpBlocks.length, 2);
-  assert.deepEqual(httpBlocks.map((b) => b.mcpServers.toolshelf), [
-    { command: join(nodeBin, "node"), args: [server, "--bridge", "--client", "claude-app"] },
-    { command: join(nodeBin, "node"), args: [server, "--bridge", "--client", "cursor"] },
+test("--http: Claude Code, both configs, over HTTP with the headers helper (no token in ~/.claude.json)", () => {
+  const all = copyLines(httpOut);
+  const lines = all.filter((l) => l.includes("claude mcp add-json toolshelf"));
+  assert.equal(lines.length, 2, httpOut);
+  const [main, mine] = lines.map(addJson);
+  const helper = `'${join(prefix, "bin", "toolshelf-headers")}'`;
+  assert.deepEqual(main, { type: "http", url: "http://127.0.0.1:7341/mcp", headersHelper: `${helper} claude-code claude` });
+  assert.equal(mine.headersHelper, `${helper} claude-code myclaude`);
+  assert.ok(lines[1].startsWith(`CLAUDE_CONFIG_DIR='${personal}' claude mcp add-json`));
+  assert.ok(all.includes(`CLAUDE_CONFIG_DIR='${personal}' claude mcp remove toolshelf -s user`));
+  assert.ok(all.includes("claude mcp remove toolshelf -s user"));
+});
+
+test("--http: Codex, each Claude app and Cursor start the bridge; Claude-Personal is labelled", () => {
+  const codex = copyLines(httpOut).find((l) => l.includes(" mcp add toolshelf "));
+  assert.ok(codex.endsWith(`-- '${node}' '${server}' --bridge --client codex`), codex);
+  assert.ok(copyLines(httpOut).includes("tool_timeout_sec = 3600"));
+  assert.deepEqual(entries(httpOut), [
+    { command: node, args: [server, "--bridge", "--client", "claude-app"] },
+    { command: node, args: [server, "--bridge", "--client", "claude-app", "--config", "personal"] },
+    { command: node, args: [server, "--bridge", "--client", "cursor"] },
   ]);
-  assert.match(httpOut, /Back to stdio: \.\/install\.sh --http-uninstall/);
+});
+
+test("--http: each JSON file gets a check line that works", () => {
+  const check = copyLines(httpOut).find((l) => l.includes("Claude-Personal/claude_desktop_config.json") && l.endsWith("&& echo valid"));
+  assert.ok(check, httpOut);
+  assert.equal(execFileSync("sh", ["-c", check], { encoding: "utf-8" }).trim(), "valid");
 });
 
 test("the headers helper prints valid JSON headers from the token file, and refuses odd labels", () => {
@@ -112,13 +155,4 @@ test("the headers helper prints valid JSON headers from the token file, and refu
   assert.deepEqual(Object.keys(JSON.parse(run(["cursor"]))), ["Authorization", "X-Toolshelf-Client"]);
   assert.throws(() => run(["x\",\"y"]), /letters, digits/);
   assert.throws(() => execFileSync("sh", [helper], { stdio: "pipe", env: { HOME: join(env.home, "nobody"), PATH: "/usr/bin:/bin" } }), /no token/);
-});
-
-test("the Codex command is quoted for paths with spaces and silences the first remove", () => {
-  const line = out.split("\n").find((l) => l.includes(" mcp add toolshelf "));
-  assert.ok(line, out);
-  assert.ok(line.includes(`mcp remove toolshelf >/dev/null 2>&1;`));
-  assert.ok(line.includes(`--env 'COMPONENTS=${env.components}'`));
-  assert.ok(line.includes(`--env 'COMPONENTS_MANIFEST=${env.manifestPath}'`));
-  assert.ok(line.endsWith(`-- '${join(nodeBin, "node")}' '${server}'`), line);
 });

@@ -232,40 +232,110 @@ export PATH
 # --- Other MCP clients: printed instructions, applied by hand -----------------
 # Single-quote a value for a pasteable shell command.
 sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
-print_config() {
-  server=$TARGET/dist/index.js
+# --- Layout shared by both --print-config forms: numbered steps, and every
+# line to copy indented by 4 spaces, nothing else indented that far.
+RULE=────────────────────────────────────────────────────────────────────────────
+step() { printf '\n%s\n%s\n%s\n' "$RULE" "$1" "$RULE"; }
+# The "toolshelf": {…} entry for an app's "mcpServers", indented to copy.
+# JSON built by node, so paths are escaped correctly.
+ENTRY_JS='const show = (t) => console.log(JSON.stringify({ toolshelf: t }, null, 2)
+  .split("\n").slice(1, -1).map((l) => "  " + l).join("\n"));'
+stdio_entry() {
+  node -e "$ENTRY_JS"'const [n, s, c, m] = process.argv.slice(1);
+    show({ command: n, args: [s], env: { COMPONENTS: c, COMPONENTS_MANIFEST: m } });' \
+    "$NODE_BIN/node" "$TARGET/dist/index.js" "$COMPONENTS" "$MANIFEST"
+}
+bridge_entry() {  # CLIENT-LABEL [CONFIG-LABEL]
+  node -e "$ENTRY_JS"'const [n, s, c, g] = process.argv.slice(1);
+    show({ command: n, args: [s, "--bridge", "--client", c, ...(g ? ["--config", g] : [])] });' \
+    "$NODE_BIN/node" "$TARGET/dist/index.js" "$1" "${2:-}"
+}
+find_codex() {
   codex=$(command -v codex 2>/dev/null || true)
   [ -n "$codex" ] || [ ! -x /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex ] \
     || codex=/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
-  # JSON built by node, so paths are escaped correctly
-  entry=$(node -e 'const [n, s, c, m] = process.argv.slice(1);
-    console.log(JSON.stringify({ mcpServers: { toolshelf: { command: n, args: [s],
-      env: { COMPONENTS: c, COMPONENTS_MANIFEST: m } } } }, null, 2));' \
-    "$NODE_BIN/node" "$server" "$COMPONENTS" "$MANIFEST")
+  cx=$(sq "${codex:-codex}")
+}
+# Every Claude desktop app on this Mac: "Claude" always, plus each other
+# Application Support/Claude* folder with a config (e.g. Claude-Personal,
+# which gets --config personal). Prints "dir<TAB>config-label" lines.
+claude_apps() {
+  as="$HOME/Library/Application Support"
+  printf '%s\t\n' "$as/Claude"
+  for d in "$as"/Claude?*; do
+    [ -f "$d/claude_desktop_config.json" ] || continue
+    label=$(printf '%s' "${d##*/}" | sed 's/^Claude[-_ ]*//' | tr 'A-Z' 'a-z')
+    case $label in *[!a-z0-9._-]*|"") label= ;; esac
+    printf '%s\t%s\n' "$d" "$label"
+  done
+}
+json_check() {  # FILE: the line that checks a JSON file after editing it
+  printf '    %s -e %s %s && echo valid\n' "$(sq "$NODE_BIN/node")" \
+    "'JSON.parse(require(\"fs\").readFileSync(process.argv[1]))'" "$(sq "$1")"
+}
+claude_app_steps() {  # FIRST-STEP-NUMBER ENTRY-FUNCTION CLIENT-LABEL: prints one step per app
+  n=$1
+  claude_apps | while IFS="$(printf '\t')" read -r dir label; do
+    name=${dir##*/}
+    title="Claude app (Chat / Cowork)"
+    [ "$name" = Claude ] || title="Claude app: $name"
+    step "STEP $n  $title"
+    if [ -z "$3" ]; then entry=$($2); else entry=$($2 "$3" "$label"); fi
+    cat <<EOF
+a) Quit the app. Open this file in an editor:
+    $dir/claude_desktop_config.json
+b) Inside "mcpServers": { … }, replace the "toolshelf" entry, or add it if
+   there is none. Keep a comma between entries ("playwright": {…}, "toolshelf": {…}).
+$entry
+c) Check that the file is still valid JSON:
+$(json_check "$dir/claude_desktop_config.json")
+d) Open the app. In a new chat, ask it to call toolshelf's list_components.
+EOF
+    n=$((n + 1))
+  done
+}
+
+print_config() {
+  find_codex
+  server=$TARGET/dist/index.js
   cat <<EOF
-==> Register toolshelf in your other apps (by hand; restart each app afterwards)
 
-Codex — the CLI and Codex in the ChatGPT app share ~/.codex/config.toml:
-  $(sq "${codex:-codex}") mcp remove toolshelf >/dev/null 2>&1; $(sq "${codex:-codex}") mcp add toolshelf --env $(sq "COMPONENTS=$COMPONENTS") --env $(sq "COMPONENTS_MANIFEST=$MANIFEST") -- $(sq "$NODE_BIN/node") $(sq "$server")
-  (check with: $(sq "${codex:-codex}") mcp list)
-  Then set tool approvals in ~/.codex/config.toml. Without them Codex (in the
-  ChatGPT app) denies every toolshelf call at once, even list_components. Add
-  the first line under [mcp_servers.toolshelf], and the table after it:
-    default_tools_approval_mode = "approve"   # read-only tools: no prompt
-
+toolshelf: register it in your other apps (one toolshelf per app session)
+=========================================================================
+Do the steps for the apps you use. Lines indented by 4 spaces are what you
+copy. Claude Code is done by ./install.sh --register.
+EOF
+  step "STEP 1  Codex: the CLI and Codex in the ChatGPT app"
+  cat <<EOF
+a) Run (the first line may say there's nothing to remove; that's fine):
+    $cx mcp remove toolshelf
+    $cx mcp add toolshelf --env $(sq "COMPONENTS=$COMPONENTS") --env $(sq "COMPONENTS_MANIFEST=$MANIFEST") -- $(sq "$NODE_BIN/node") $(sq "$server")
+b) Open ~/.codex/config.toml. At the end of the [mcp_servers.toolshelf] section
+   that a) wrote, add:
+    default_tools_approval_mode = "approve"
+   and right after that section, add this one:
     [mcp_servers.toolshelf.tools.run]
-    approval_mode = "prompt"                  # run asks, as in Claude Code
-  (values: auto, prompt, writes, approve; check with: $(sq "${codex:-codex}") mcp get toolshelf)
-
-Claude app (Chat / Cowork) — merge into "mcpServers" in
-  ~/Library/Application Support/Claude/claude_desktop_config.json
-$entry
-
-Cursor — merge into "mcpServers" in ~/.cursor/mcp.json (create the file with this if it's missing)
-$entry
+    approval_mode = "prompt"
+   Read-only tools then run without asking and run asks each time. Without
+   them Codex in the ChatGPT app refuses every toolshelf call. a) drops them:
+   add them again whenever you repeat a).
+c) Check:
+    $cx mcp get toolshelf
+d) Quit and reopen the ChatGPT app; start Codex CLI sessions again.
+EOF
+  claude_app_steps 2 stdio_entry ""
+  step "LAST STEP  Cursor (Grok Build)"
+  cat <<EOF
+a) Open ~/.cursor/mcp.json. Inside "mcpServers": { … }, replace the "toolshelf"
+   entry, or add it. If the file doesn't exist, create it as
+   { "mcpServers": { <the entry> } }.
+$(stdio_entry)
+b) Check:
+$(json_check "$HOME/.cursor/mcp.json")
+c) Restart the app.
 
 Old entries: remove any server that points at the retired MyComponentsMCP
-(Codex: '<codex>' mcp list, then mcp remove <name>; the apps: delete it from the JSON).
+(Codex: $cx mcp list, then $cx mcp remove <name>; the apps: delete it from the JSON).
 EOF
 }
 
@@ -279,50 +349,85 @@ claude_http_json() {  # CONFIG-LABEL
     console.log(JSON.stringify({ type: "http", url: u, headersHelper: h }));' \
     "http://127.0.0.1:$HTTP_PORT/mcp" "$(sq "$TARGET/bin/toolshelf-headers") claude-code $1"
 }
-bridge_json() {  # CLIENT-LABEL
-  node -e 'const [n, s, c] = process.argv.slice(1);
-    console.log(JSON.stringify({ mcpServers: { toolshelf: { command: n, args: [s, "--bridge", "--client", c] } } }, null, 2));' \
-    "$NODE_BIN/node" "$TARGET/dist/index.js" "$1"
-}
 print_config_http() {
+  find_codex
   server=$TARGET/dist/index.js
-  codex=$(command -v codex 2>/dev/null || true)
-  [ -n "$codex" ] || [ ! -x /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex ] \
-    || codex=/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
-  cx=$(sq "${codex:-codex}")
   cat <<EOF
-==> Register toolshelf's shared server (http://127.0.0.1:$HTTP_PORT/mcp) in each app, by hand
-    The server must be running: ./install.sh --http. Token: $TOKEN_FILE (never pasted anywhere below).
 
-Claude Code — HTTP; the token comes from a headers helper on every connect:
-  claude mcp remove toolshelf -s user >/dev/null 2>&1; claude mcp add-json toolshelf $(sq "$(claude_http_json claude)") --scope user
-  myclaude (CLAUDE_CONFIG_DIR=$PERSONAL):
-  CLAUDE_CONFIG_DIR=$(sq "$PERSONAL") claude mcp remove toolshelf -s user >/dev/null 2>&1; CLAUDE_CONFIG_DIR=$(sq "$PERSONAL") claude mcp add-json toolshelf $(sq "$(claude_http_json myclaude)") --scope user
-  (or: ./install.sh --http --register does both; check with: claude mcp get toolshelf, then /mcp)
+toolshelf: point each app at the shared server
+==============================================
+  Server  http://127.0.0.1:$HTTP_PORT/mcp   (set up by ./install.sh --http)
+  Token   $TOKEN_FILE
+          The apps read it themselves: never paste it into any config.
 
-Codex — the CLI and Codex in the ChatGPT app share ~/.codex/config.toml; the
-app doesn't see your shell's env, so both use the bridge (stdio → the server):
-  $cx mcp remove toolshelf >/dev/null 2>&1; $cx mcp add toolshelf -- $(sq "$NODE_BIN/node") $(sq "$server") --bridge --client codex
-  Then add again (mcp remove drops them), under [mcp_servers.toolshelf] in ~/.codex/config.toml:
-    default_tools_approval_mode = "approve"   # read-only tools: no prompt
-    tool_timeout_sec = 3600                   # builds take longer than the default
+How the apps connect: Claude Code talks to the server directly. Every other
+app starts a small "bridge" (toolshelf --bridge) that passes its requests on
+to the server; the work itself happens in the one server.
 
+Do the steps for the apps you use, in any order. Lines indented by 4 spaces
+are what you copy or run.
+EOF
+  step "STEP 1  Claude Code: every config (the default, and myclaude's)"
+  cat <<EOF
+a) Run, in this folder:
+    ./install.sh --http --register
+   Or the same by hand. Default config:
+    claude mcp remove toolshelf -s user
+    claude mcp add-json toolshelf $(sq "$(claude_http_json claude)") --scope user
+   myclaude ($PERSONAL):
+    CLAUDE_CONFIG_DIR=$(sq "$PERSONAL") claude mcp remove toolshelf -s user
+    CLAUDE_CONFIG_DIR=$(sq "$PERSONAL") claude mcp add-json toolshelf $(sq "$(claude_http_json myclaude)") --scope user
+b) Check (expect "Type: http" and "Status: ✔ Connected"):
+    claude mcp get toolshelf
+    CLAUDE_CONFIG_DIR=$(sq "$PERSONAL") claude mcp get toolshelf
+c) Start a new session and type /mcp: toolshelf is listed. Sessions already
+   open keep their own copy of toolshelf until you restart them.
+EOF
+  step "STEP 2  Codex: the CLI and Codex in the ChatGPT app (one file for both)"
+  cat <<EOF
+a) Run (the first line may say there's nothing to remove; that's fine):
+    $cx mcp remove toolshelf
+    $cx mcp add toolshelf -- $(sq "$NODE_BIN/node") $(sq "$server") --bridge --client codex
+b) Open ~/.codex/config.toml. At the end of the [mcp_servers.toolshelf] section
+   that a) wrote (after its command = and args = lines), add:
+    default_tools_approval_mode = "approve"
+    tool_timeout_sec = 3600
+   and right after that section, add this one:
     [mcp_servers.toolshelf.tools.run]
-    approval_mode = "prompt"                  # run asks, as in Claude Code
-  (CLI only, no bridge: url = "http://127.0.0.1:$HTTP_PORT/mcp",
-   bearer_token_env_var = "TOOLSHELF_TOKEN", http_headers = { "X-Toolshelf-Client" = "codex" },
-   and TOOLSHELF_TOKEN exported in the shell that starts codex. The ChatGPT app then fails with 401.)
-
-Claude app (Chat / Cowork) — it starts only stdio servers: the bridge. Replace
-"toolshelf" in "mcpServers" in ~/Library/Application Support/Claude/claude_desktop_config.json
-$(bridge_json claude-app)
-
-Cursor — the bridge, so ~/.cursor/mcp.json holds no token. Replace "toolshelf" in "mcpServers":
-$(bridge_json cursor)
-  (Direct HTTP works too: "url" + "headers": {"Authorization": "Bearer <the token file's contents>"},
-   but that writes the token into mcp.json. Whether Cursor expands \${env:VAR} there is unverified.)
-
-Back to stdio: ./install.sh --http-uninstall, then ./install.sh --register and ./install.sh --print-config.
+    approval_mode = "prompt"
+   Read-only tools then run without asking, run asks each time (as in Claude
+   Code), and builds get an hour. a) drops these lines: add them again
+   whenever you repeat a).
+c) Check: the args end with "--bridge --client codex", and there's no token
+   (none is needed: the bridge reads the token file).
+    $cx mcp get toolshelf
+d) Quit and reopen the ChatGPT app; start Codex CLI sessions again.
+EOF
+  claude_app_steps 3 bridge_entry claude-app
+  step "LAST STEP  Cursor (Grok Build)"
+  cat <<EOF
+a) Quit the app. Open ~/.cursor/mcp.json. Inside "mcpServers": { … }, replace
+   the "toolshelf" entry, or add it. If the file doesn't exist, create it as
+   { "mcpServers": { <the entry> } }.
+$(bridge_entry cursor)
+b) Check:
+$(json_check "$HOME/.cursor/mcp.json")
+c) Open the app. If it asks whether to allow toolshelf, allow it.
+EOF
+  step "IF SOMETHING DOESN'T WORK"
+  cat <<EOF
+Is the server answering? (expect {"status":"ok",…})
+    curl -s --noproxy '*' http://127.0.0.1:$HTTP_PORT/health
+Its log:
+    tail -50 ~/.local/state/toolshelf/http.log
+Restart it (running calls finish first):
+    ./install.sh --http-restart
+Undo everything (back to one toolshelf per app session):
+    ./install.sh --http-uninstall
+    ./install.sh --register
+    ./install.sh --print-config
+Other ways to connect (the token in an app's config; not recommended):
+README.md, "Other ways to connect".
 EOF
 }
 if $PRINT_ONLY; then
