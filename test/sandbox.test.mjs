@@ -170,8 +170,9 @@ test("processes left running after the command are stopped and reported", { skip
   );
   assert.equal(r.exitCode, 0, r.tail);
   assert.deepEqual([...r.leftovers].sort(), ["sleep", "sleep", "zsh"]);
-  const ps = spawnSync("/bin/ps", ["-A", "-o", "command="], { encoding: "utf-8" }).stdout;
-  assert.doesNotMatch(ps, /sleep 30[45]$|acn-dev$/m, "a leftover is still running");
+  const ps = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,stat=,command="], { encoding: "utf-8" }).stdout;
+  const survivors = ps.split("\n").filter((l) => /sleep 30[45]$|\/acn-dev$/.test(l));
+  assert.deepEqual(survivors, [], "a leftover is still running");
 
   const clean = await run("echo hi");
   assert.deepEqual(clean.leftovers, []);

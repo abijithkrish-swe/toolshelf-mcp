@@ -115,6 +115,29 @@ test("a process running from the temp folder is stopped even if never seen, with
   assert.equal(alive(child), false, "its child is still running");
 });
 
+test("a loop that restarts its child can't leave a replacement behind (5 tries)", { skip }, async () => {
+  // With TERM sent straight away, the child could die first and the loop start
+  // a new one before its own TERM arrived; the new one then belonged to launchd.
+  const { execFileSync } = await import("node:child_process");
+  const script = join(tmp, "respawner");
+  writeFileSync(script, "while :; do /bin/sleep 3074; done\n");
+  for (let i = 0; i < 5; i++) {
+    const d = spawn("/bin/zsh", ["-f", script], { detached: true, stdio: "ignore" });
+    d.unref();
+    killLater(d.pid);
+    await wait(300);
+    await L.stopLeftovers(new L.RunTracker(), tmp, 1000);
+    await wait(300);
+    let left = "";
+    try {
+      left = execFileSync("/usr/bin/pgrep", ["-fl", "sleep 3074|respawner"], { encoding: "utf-8" });
+    } catch {
+      /* pgrep exits 1 when nothing matches */
+    }
+    assert.equal(left, "", `try ${i + 1}: survivors:\n${left}`);
+  }
+});
+
 test("SIGKILL after the grace time when SIGTERM is ignored", { skip }, async () => {
   const tracker = new L.RunTracker(100);
   const cmd = runCommand(`/bin/zsh -fc 'trap "" TERM; while :; do /bin/sleep 1; done' &! ; /bin/sleep 0.6`);

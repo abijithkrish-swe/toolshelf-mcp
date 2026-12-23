@@ -136,8 +136,17 @@ const alive = (pid: number) => {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const signal = (pid: number, sig: NodeJS.Signals) => {
+  try {
+    process.kill(pid, sig);
+  } catch {
+    /* already gone */
+  }
+};
+
 /**
- * Stop the run's leftover processes: SIGTERM, then SIGKILL after `graceMs`.
+ * Stop the run's leftover processes: freeze them all (SIGSTOP) so none can
+ * start a replacement, then SIGTERM + SIGCONT, then SIGKILL after `graceMs`.
  * Looks again afterwards (up to 3 rounds) for anything one started on its way
  * out. Returns the program names stopped; never throws.
  */
@@ -147,35 +156,42 @@ export async function stopLeftovers(tracker: RunTracker, tmp: string, graceMs = 
   const signalled = new Set<number>();
   try {
     for (let round = 0; round < 3; round++) {
-      const rows = await snapshot();
-      tracker.absorb(rows);
-      // Processes found by the temp folder may have children of their own:
-      // record them too, then collect their trees before signalling anything.
-      for (const r of pickLeftovers(rows, tracker.known, tmp, [process.pid])) tracker.known.set(r.pid, r.start);
-      tracker.absorb(rows);
-      const found = pickLeftovers(rows, tracker.known, tmp, [process.pid]).filter((r) => !signalled.has(r.pid));
-      if (found.length === 0) break;
-      const names = await programNames(found.map((r) => r.pid));
-      for (const r of found) {
+      // The run's processes in a snapshot, not yet signalled. Processes found by
+      // the temp folder may have children of their own: record them too.
+      const collect = (rows: PsRow[]) => {
+        tracker.absorb(rows);
+        for (const r of pickLeftovers(rows, tracker.known, tmp, [process.pid])) tracker.known.set(r.pid, r.start);
+        tracker.absorb(rows);
+        return pickLeftovers(rows, tracker.known, tmp, [process.pid]).filter((r) => !signalled.has(r.pid));
+      };
+      let pending = collect(await snapshot());
+      if (pending.length === 0) break;
+
+      // Freeze first (SIGSTOP), so nothing can start a replacement: with TERM
+      // straight away, a loop whose child died first started a new child before
+      // its own TERM arrived, and that child belonged to launchd, unlinked.
+      // Then look again for anything started meanwhile, until nothing new.
+      const found = new Map<number, PsRow>();
+      for (let i = 0; i < 5 && pending.length; i++) {
+        for (const r of pending) {
+          found.set(r.pid, r);
+          signal(r.pid, "SIGSTOP");
+        }
+        pending = collect(await snapshot()).filter((r) => !found.has(r.pid));
+      }
+      const all = [...found.values()];
+      const names = await programNames(all.map((r) => r.pid));
+      for (const r of all) {
         signalled.add(r.pid);
         stopped.push(names.get(r.pid) ?? basename(r.command.split(" ")[0]));
-        try {
-          process.kill(r.pid, "SIGTERM");
-        } catch {
-          /* gone */
-        }
+        signal(r.pid, "SIGTERM");
       }
+      // Wake them: each handles its pending TERM before running anything else.
+      for (const r of all) signal(r.pid, "SIGCONT");
+
       const deadline = Date.now() + graceMs;
-      while (Date.now() < deadline && found.some((r) => alive(r.pid))) await sleep(100);
-      for (const r of found) {
-        if (alive(r.pid)) {
-          try {
-            process.kill(r.pid, "SIGKILL");
-          } catch {
-            /* gone */
-          }
-        }
-      }
+      while (Date.now() < deadline && all.some((r) => alive(r.pid))) await sleep(100);
+      for (const r of all) if (alive(r.pid)) signal(r.pid, "SIGKILL");
     }
   } catch {
     /* ps failed: report what was stopped so far */
