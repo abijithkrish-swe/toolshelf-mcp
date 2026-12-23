@@ -18,8 +18,14 @@
   </array>
   <key>RunAtLoad</key>
   <true/>
+  <!-- Restarted only after a failed exit. Two agents (.a, .b) take turns: the
+       one handed over from exits 0 when its calls are done and stays stopped;
+       a server that stops with no other one serving exits 1 and comes back. -->
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
   <!-- Builds need CPU: no background throttling. -->
   <key>ProcessType</key>
   <string>Interactive</string>

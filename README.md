@@ -102,16 +102,24 @@ curl -s 127.0.0.1:7341/health       # {"status":"ok","active":0,"pid":…}
 
 - **Server:** `dist/index.js --http`, stateless Streamable HTTP on
   `http://127.0.0.1:7341/mcp` (`--port` / `TOOLSHELF_HTTP_PORT`).
-- **Agent:** `~/Library/LaunchAgents/com.toolshelf.mcp.plist`, made from
-  `launchd/com.toolshelf.mcp.plist.in`. It sets `KeepAlive`, `RunAtLoad` and
-  `ProcessType Interactive`, and logs to `~/.local/state/toolshelf/http.log`.
-  Its environment (proxy, OTLP endpoint, non-default paths) is taken from the
-  shell that runs `install.sh`, never from the calling app.
-- **Restart:** `install.sh` reports how many calls are running, then sends
-  SIGTERM. The server refuses new calls (503), lets running ones finish (up to
-  `TOOLSHELF_HTTP_DRAIN_SEC`, default 900 s), and exits. launchd starts the new
-  code, and `install.sh` waits until a new pid answers `/health`. If the plist
-  changed, it does bootout + bootstrap instead.
+- **Agents:** two that take turns, `~/Library/LaunchAgents/com.toolshelf.mcp.a.plist`
+  and `.b.plist`, made from `launchd/com.toolshelf.mcp.plist.in`. They set
+  `RunAtLoad`, `KeepAlive` = restart only after a failed exit
+  (`SuccessfulExit false`) and `ProcessType Interactive`, and log to
+  `~/.local/state/toolshelf/http.log`. Their environment (proxy, OTLP endpoint,
+  non-default paths) is taken from the shell that runs `install.sh`, never from
+  the calling app.
+- **Install = handover, no waiting:** `install.sh` starts the idle agent on the
+  new code (it retries the port every 50 ms), then sends SIGTERM to the one
+  serving. That one closes its listening socket at once, so the new one serves
+  new calls within ~50 ms, and finishes its running calls on their open
+  connections (up to `TOOLSHELF_HTTP_DRAIN_SEC`, default 900 s). It exits 0
+  when another server holds the port (launchd leaves it stopped), else 1
+  (launchd starts it again: a stray SIGTERM never leaves no server). At login
+  both start; the second steps aside after `TOOLSHELF_HTTP_TAKEOVER_SEC` (30)
+  and exits 0. If the idle agent is still finishing an earlier install's calls,
+  `install.sh` waits for it. The first install moves off the old single agent
+  `com.toolshelf.mcp` (booted out in the background: its calls finish).
 - **Security:**
   - 127.0.0.1 only, and the `Host` header must name it.
   - Requests that carry an `Origin` header (web pages) are refused.
@@ -172,7 +180,8 @@ blocklist and state, so your real ones are never read or written.
 | `server.test.mjs` | the MCP server over stdio: tools, blocked `run`, `request_component`, the sandbox note |
 | `http.test.mjs` | `--http`: token, Host/Origin/auth refusals, `/health`, MCP over HTTP, `--bridge`, SIGTERM drain |
 | `launchd.test.mjs` | the launchd agent's rendering: env from install time, escaping, `plutil -lint` |
-| `install-http.test.mjs` | `install.sh --http-restart/--http-uninstall` against a fake `launchctl` and LaunchAgents dir |
+| `install-http.test.mjs` | `install.sh --http-restart/--http-uninstall` against a fake `launchctl` (two agents, draining, the old single agent) and LaunchAgents dir |
+| `handover.test.mjs` | two real servers on one port: the new one takes over on SIGTERM, the old exits 0; the second at login steps aside; a stray SIGTERM exits 1 |
 | `print-config.test.mjs` | `--print-config` (stdio and `--http`), quoting, the headers helper, no token printed |
 | `stale.test.mjs` | the "reconnect toolshelf" note after an install |
 

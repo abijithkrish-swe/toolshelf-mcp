@@ -173,5 +173,7 @@ test("SIGTERM: a running call finishes, new ones are refused, then it exits", { 
   assert.ok(late === null || late[0] === 503, `late request got ${late?.[0]}`);
   const r = await running;
   assert.match(r.content[0].text, /finished/);
-  assert.equal(await exited, 0);
+  // no other server took the port: 1, so launchd starts it again (handover.test.mjs)
+  assert.equal(await exited, 1);
+  assert.match(stderr, /no other server took over/);
 });

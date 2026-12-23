@@ -26,8 +26,15 @@ import { flush, withCaller, type Attrs } from "./telemetry.js";
 // - Who's calling: X-Toolshelf-Client (claude-code, codex, cursor …) and
 //   X-Toolshelf-Config (claude / myclaude), set in each app's config; they
 //   label telemetry like the stdio handshake did.
-// - SIGTERM (launchd stop, install.sh restart): stop taking requests, let
-//   running ones (builds) finish, up to TOOLSHELF_HTTP_DRAIN_SEC (default 900).
+// - SIGTERM (launchd stop, install.sh handover): close the listening socket at
+//   once, let running calls (builds) finish on their open connections, up to
+//   TOOLSHELF_HTTP_DRAIN_SEC (default 900). Exit 0 if another server took the
+//   port (handed over: launchd leaves this agent stopped), else 1 (launchd
+//   starts it again, so a stray SIGTERM never leaves no server).
+// - Port taken at start: an install's handover in progress. Retry every 50 ms
+//   and take it when the old server lets go. If a toolshelf server still holds
+//   it after TOOLSHELF_HTTP_TAKEOVER_SEC (30; at login both agents start), exit
+//   0 and stay stopped. Two agents take turns: install.sh.
 // Docs/AgentComponents.md, "toolshelf as one local server".
 // ---------------------------------------------------------------------------
 
@@ -39,6 +46,7 @@ export interface HttpOptions {
   port: number;
   tokenFile: string;
   drainSec: number;
+  takeoverSec?: number;
 }
 
 export function defaultTokenFile(): string {
@@ -61,7 +69,65 @@ export function httpOptionsFrom(argv: string[]): HttpOptions {
     port,
     tokenFile: val("--token-file") ?? process.env.TOOLSHELF_TOKEN_FILE ?? defaultTokenFile(),
     drainSec: Number(process.env.TOOLSHELF_HTTP_DRAIN_SEC ?? 900),
+    takeoverSec: Number(process.env.TOOLSHELF_HTTP_TAKEOVER_SEC ?? 30),
   };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** /health of whatever holds host:port, if it is a toolshelf server. */
+export async function probeHealth(host: string, port: number): Promise<{ status: string; pid: number } | undefined> {
+  const h = host.includes(":") ? `[${host}]` : host;
+  try {
+    const r = await fetch(`http://${h}:${port}/health`, { signal: AbortSignal.timeout(1000) });
+    const j = (await r.json()) as { status?: unknown; pid?: unknown };
+    return typeof j.pid === "number" && typeof j.status === "string" ? { status: j.status, pid: j.pid } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Listen; while the port is taken (a handover in progress), retry every 50 ms.
+ * "another": a toolshelf server still held it after takeoverSec.
+ */
+export async function listenWhenFree(
+  http: ReturnType<typeof createServer>,
+  host: string,
+  port: number,
+  takeoverSec: number,
+): Promise<"listening" | "another"> {
+  const start = Date.now();
+  let said = false;
+  for (;;) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (e: Error) => {
+          http.off("listening", onListening);
+          reject(e);
+        };
+        const onListening = () => {
+          http.off("error", onError);
+          resolve();
+        };
+        http.once("error", onError);
+        http.once("listening", onListening);
+        http.listen(port, host);
+      });
+      return "listening";
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE") throw err;
+      if (Date.now() - start >= takeoverSec * 1000) {
+        if (await probeHealth(host, port)) return "another";
+        throw new Error(`port ${port} is in use by something that isn't toolshelf`);
+      }
+      if (!said) {
+        console.error(`toolshelf: port ${port} is in use; waiting for it (an install hands over, or another toolshelf server runs)`);
+        said = true;
+      }
+      await sleep(50);
+    }
+  }
 }
 
 /** The token clients must send, created (0600) on first use. */
@@ -188,10 +254,11 @@ export async function serveHttp(build: () => McpServer, opts: HttpOptions): Prom
   http.headersTimeout = 60_000;
   http.keepAliveTimeout = 5_000;
 
-  await new Promise<void>((resolve, reject) => {
-    http.once("error", reject);
-    http.listen(opts.port, opts.host, () => resolve());
-  });
+  if ((await listenWhenFree(http, opts.host, opts.port, opts.takeoverSec ?? 30)) === "another") {
+    const other = await probeHealth(opts.host, opts.port);
+    console.error(`toolshelf: another toolshelf server (pid ${other?.pid ?? "?"}) serves port ${opts.port}; this one stays stopped (pid ${process.pid})`);
+    process.exit(0);
+  }
   console.error(`toolshelf: listening on http://${opts.host}:${opts.port}/mcp (pid ${process.pid})`);
 
   const stop = async (signal: string) => {
@@ -203,7 +270,18 @@ export async function serveHttp(build: () => McpServer, opts: HttpOptions): Prom
     while (active > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 500));
     if (active > 0) console.error(`toolshelf: ${active} still running after ${opts.drainSec}s; exiting anyway`);
     await flush();
-    process.exit(0);
+    if (signal === "SIGINT") process.exit(0); // by hand in a terminal
+    // Handed over? The new server binds within ~50 ms of our close: allow 2 s.
+    for (let i = 0; i < 20; i++) {
+      const next = await probeHealth(opts.host, opts.port);
+      if (next && next.pid !== process.pid) {
+        console.error(`toolshelf: pid ${next.pid} serves now; exiting (pid ${process.pid})`);
+        process.exit(0);
+      }
+      await sleep(100);
+    }
+    console.error(`toolshelf: no other server took over; exiting 1 so launchd starts this one again (pid ${process.pid})`);
+    process.exit(1);
   };
   process.on("SIGTERM", () => void stop("SIGTERM"));
   process.on("SIGINT", () => void stop("SIGINT"));

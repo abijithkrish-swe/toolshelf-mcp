@@ -11,7 +11,7 @@ const env = setupHome();
 after(env.cleanup);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TEMPLATE = join(ROOT, "launchd", "com.toolshelf.mcp.plist.in");
-const { plistValues, renderPlist, drainSec, LABEL, BASE_PATH } = await import(`${DIST}/launchd.js`);
+const { plistValues, renderPlist, drainSec, SLOT_LABELS, BASE_PATH } = await import(`${DIST}/launchd.js`);
 
 const home = "/Users/me";
 const base = {
@@ -26,7 +26,9 @@ const render = (input) => renderPlist(readFileSync(TEMPLATE, "utf-8"), plistValu
 
 test("defaults: HOME and a fixed PATH only; log under ~/.local/state; ExitTimeOut covers the drain", () => {
   const v = plistValues(base);
-  assert.equal(v.label, LABEL);
+  assert.equal(v.label, "com.toolshelf.mcp.a");
+  assert.deepEqual(SLOT_LABELS, ["com.toolshelf.mcp.a", "com.toolshelf.mcp.b"]);
+  assert.equal(plistValues({ ...base, label: "com.toolshelf.mcp.b", home: "/Users/me", components: "/Users/me/Components", manifest: "/Users/me/.config/components/components.conf", env: {} }).label, "com.toolshelf.mcp.b");
   assert.deepEqual(v.environment, { HOME: home, PATH: BASE_PATH });
   assert.equal(v.log, "/Users/me/.local/state/toolshelf/http.log");
   assert.ok(v.exitTimeout >= 900, String(v.exitTimeout));
@@ -75,9 +77,10 @@ test("the rendered plist: values escaped, no placeholder left, the keys launchd 
   assert.doesNotMatch(out, /@[A-Z_]+@/);
   assert.ok(out.includes("<string>/Users/me/My &lt;Tools&gt; &amp; Co/dist/index.js</string>"));
   assert.ok(out.includes("<string>a&amp;b</string>"));
-  assert.match(out, /<key>Label<\/key>\s*<string>com\.toolshelf\.mcp<\/string>/);
+  assert.match(out, /<key>Label<\/key>\s*<string>com\.toolshelf\.mcp\.a<\/string>/);
   assert.match(out, /<string>--http<\/string>/);
-  assert.match(out, /<key>KeepAlive<\/key>\s*<true\/>/);
+  // restarted only after a failed exit: the agent handed over from stays stopped
+  assert.match(out, /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>\s*<\/dict>/);
   assert.match(out, /<key>RunAtLoad<\/key>\s*<true\/>/);
   assert.match(out, /<key>ProcessType<\/key>\s*<string>Interactive<\/string>/);
   assert.match(out, /<key>ExitTimeOut<\/key>\s*<integer>\d+<\/integer>/);
@@ -105,6 +108,14 @@ test("CLI: prints the plist for install.sh", () => {
   assert.match(out, /<key>EnvironmentVariables<\/key>/);
   assert.ok(out.includes(`<string>${env.home}</string>`));
   assert.ok(!out.includes("COMPONENTS<"), "default components root left out");
+  const b = execFileSync(process.execPath, [join(DIST, "launchd.js"), "--label", "com.toolshelf.mcp.b", "--template", TEMPLATE,
+    "--node", base.node, "--server", base.server, "--components", join(env.home, "Components"), "--manifest", env.manifestPath], {
+    encoding: "utf-8",
+    env: { HOME: env.home, PATH: "/usr/bin:/bin" },
+  });
+  assert.match(b, /<string>com\.toolshelf\.mcp\.b<\/string>/);
+  assert.throws(() => execFileSync(process.execPath, [join(DIST, "launchd.js"), "--label", "com.example.x", "--template", TEMPLATE,
+    "--node", base.node, "--server", base.server, "--components", "/c", "--manifest", "/m"], { stdio: "pipe", env: { HOME: env.home } }));
 });
 
 test("CLI: a missing argument fails", () => {

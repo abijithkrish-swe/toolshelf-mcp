@@ -21,8 +21,9 @@
 #   --skip-tests       don't run the test suite before installing (it runs in a
 #                      fake $HOME and takes a few seconds; a failure aborts)
 #   --http             also run toolshelf as one shared local server (launchd
-#                      agent com.toolshelf.mcp, http://127.0.0.1:7341/mcp);
-#                      installs the agent, or restarts it after running calls end
+#                      agents com.toolshelf.mcp.a/.b, http://127.0.0.1:7341/mcp);
+#                      installs them, or hands over to the new code at once
+#                      (running calls finish on the old server)
 #   --http-restart     no build: rewrite the agent from this shell's environment
 #                      (proxy, OTLP endpoint) and restart the installed server
 #   --http-uninstall   no build: stop and remove the agent (the token is kept)
@@ -97,16 +98,28 @@ fi
 # --- The shared --http server's launchd agent ---------------------------------
 # Test hooks (never set them for a real install): TOOLSHELF_LAUNCH_AGENTS (the
 # LaunchAgents dir), TOOLSHELF_LAUNCHCTL (a fake launchctl), TOOLSHELF_HTTP_WAIT_SEC.
+#
+# Two agents take turns: com.toolshelf.mcp.a and .b. An install starts the idle
+# one on the new code (it waits for the port), then sends SIGTERM to the one
+# serving: that one closes its listening socket at once (the new one binds it
+# within ~50 ms) and finishes its running calls on its open connections. So new
+# calls never wait for old ones. Both restart only after a failed exit
+# (KeepAlive SuccessfulExit=false); at login both start and the second steps
+# aside (src/http.ts). com.toolshelf.mcp (one agent) is the layout before that:
+# the first install moves off it.
 LABEL=com.toolshelf.mcp
 LAUNCH_AGENTS=${TOOLSHELF_LAUNCH_AGENTS:-$HOME/Library/LaunchAgents}
-PLIST=$LAUNCH_AGENTS/$LABEL.plist
 LAUNCHCTL=${TOOLSHELF_LAUNCHCTL:-launchctl}
 HTTP_PORT=${TOOLSHELF_HTTP_PORT:-7341}
 DRAIN=${TOOLSHELF_HTTP_DRAIN_SEC:-900}
-SERVICE=gui/$(id -u)/$LABEL
+GUI=gui/$(id -u)
 TOKEN_FILE=${TOOLSHELF_TOKEN_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/toolshelf/token}
 
-agent_loaded() { "$LAUNCHCTL" print "$SERVICE" >/dev/null 2>&1; }
+plist_of() { echo "$LAUNCH_AGENTS/$1.plist"; }
+loaded() { "$LAUNCHCTL" print "$GUI/$1" >/dev/null 2>&1; }
+# The pid launchd runs for a label, or nothing when it isn't running.
+running_pid() { "$LAUNCHCTL" print "$GUI/$1" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\).*/\1/p' | head -n 1; }
+agent_loaded() { loaded "$LABEL.a" || loaded "$LABEL.b" || loaded "$LABEL"; }
 # /health answers without the token: {"status":"ok","active":0,"pid":123}
 health() { curl -s --noproxy '*' -m 2 "http://127.0.0.1:$HTTP_PORT/health" 2>/dev/null || true; }
 health_field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\{0,1\}\([a-z0-9]*\).*/\1/p"; }
@@ -123,83 +136,102 @@ wait_new_server() {
       echo "==> toolshelf server is up: http://127.0.0.1:$HTTP_PORT/mcp (pid $pid)"
       return 0
     fi
-    # Every 30 s while the old server drains: how many calls, how long at most.
     if [ "$waited" -gt 0 ] && [ $((waited % 30)) -eq 0 ]; then
-      n=$(health_field "$h" active)
-      echo "    still waiting: ${n:-?} call(s) running on pid ${old:-?}, ${waited}s so far (at most $((limit - waited))s more)"
+      echo "    still waiting for the new server: ${waited}s so far (at most $((limit - waited))s more)"
     fi
     sleep 1
     waited=$((waited + 1))
   done
-  die "the server did not answer on http://127.0.0.1:$HTTP_PORT/health after ${limit}s; see $LOG and: $LAUNCHCTL print $SERVICE"
-}
-
-# Say what a stop waits for: the server drains running calls (builds) first.
-announce_stop() {
-  h=$(health)
-  OLD_PID=$(health_field "$h" pid)
-  active=$(health_field "$h" active)
-  if [ -n "$active" ] && [ "$active" -gt 0 ]; then
-    echo "    $active call(s) still running (pid $OLD_PID): the restart waits for them, up to ${DRAIN}s."
-    echo "    Apps get 'restarting, retry' meanwhile."
-  fi
+  die "the server did not answer on http://127.0.0.1:$HTTP_PORT/health after ${limit}s; see $LOG and: $LAUNCHCTL print $GUI/${NEW:-$LABEL.a}"
 }
 
 http_uninstall() {
-  if agent_loaded; then
-    announce_stop
-    echo "==> Stopping $SERVICE"
-    "$LAUNCHCTL" bootout "$SERVICE" || die "launchctl bootout $SERVICE failed"
-  fi
-  if [ -f "$PLIST" ]; then
-    rm -f "$PLIST"
-    echo "==> Removed $PLIST"
-  else
-    echo "    no agent at $PLIST"
-  fi
+  for l in "$LABEL.a" "$LABEL.b" "$LABEL"; do
+    if loaded "$l"; then
+      echo "==> Stopping $l (its running calls finish first, up to ${DRAIN}s)"
+      "$LAUNCHCTL" bootout "$GUI/$l" || die "launchctl bootout $l failed"
+    fi
+    p=$(plist_of "$l")
+    if [ -f "$p" ]; then
+      rm -f "$p"
+      echo "==> Removed $p"
+    fi
+  done
   echo "    The token stays in $TOKEN_FILE (delete it to make a new one on the next start)."
   echo "    Back to stdio: ./install.sh --register, and restore the 'command' entries in Codex and Cursor (--print-config)."
 }
 
-# Write the agent from the installed copy and (re)start it.
+# Render the agent for label $1 from the installed copy into its plist.
+write_plist() {
+  p=$(plist_of "$1")
+  node "$TARGET/dist/launchd.js" --label "$1" \
+    --template "$TARGET/launchd/$LABEL.plist.in" --node "$NODE_BIN/node" \
+    --server "$TARGET/dist/index.js" --components "$COMPONENTS" --manifest "$MANIFEST" > "$p.new" \
+    || { rm -f "$p.new"; die "could not write the launchd agent $1"; }
+  mv "$p.new" "$p"
+  chmod 644 "$p"
+}
+
+# Write both agents and start the new code: the idle agent takes over the port
+# from the serving one, which finishes its running calls (see the top).
 http_setup() {
   [ -f "$TARGET/dist/launchd.js" ] || die "$TARGET has no dist/launchd.js: install first (./install.sh --http)"
   state=${XDG_STATE_HOME:-$HOME/.local/state}
   LOG=$state/toolshelf/http.log
   mkdir -p "$LAUNCH_AGENTS" "$state/toolshelf"
-  node "$TARGET/dist/launchd.js" \
-    --template "$TARGET/launchd/$LABEL.plist.in" --node "$NODE_BIN/node" \
-    --server "$TARGET/dist/index.js" --components "$COMPONENTS" --manifest "$MANIFEST" > "$PLIST.new" \
-    || { rm -f "$PLIST.new"; die "could not write the launchd agent"; }
-  changed=true
-  if cmp -s "$PLIST.new" "$PLIST"; then changed=false; fi
-  mv "$PLIST.new" "$PLIST"
-  chmod 644 "$PLIST"
-  OLD_PID=""
-  if agent_loaded; then
-    announce_stop
-    if $changed; then
-      # launchd keeps the job's old definition until it is booted out.
-      echo "==> The agent changed: reloading $SERVICE"
-      "$LAUNCHCTL" bootout "$SERVICE" || die "launchctl bootout $SERVICE failed"
-      n=0
-      while agent_loaded; do
-        [ "$n" -lt "$((DRAIN + 120))" ] || die "$SERVICE did not stop"
-        sleep 1
-        n=$((n + 1))
-      done
-      "$LAUNCHCTL" bootstrap "gui/$(id -u)" "$PLIST" || die "launchctl bootstrap failed"
-    else
-      # SIGTERM: the server drains, exits 0, and KeepAlive starts the new code.
-      # (Not `kickstart -k`: its man page doesn't say it waits for ExitTimeOut.)
-      echo "==> Restarting $SERVICE"
-      # Not running (crashed, throttled): start it.
-      "$LAUNCHCTL" kill TERM "$SERVICE" 2>/dev/null || "$LAUNCHCTL" kickstart "$SERVICE" \
-        || die "launchctl could not restart $SERVICE"
+  write_plist "$LABEL.a"
+  write_plist "$LABEL.b"
+
+  h=$(health)
+  OLD_PID=$(health_field "$h" pid)
+  active=$(health_field "$h" active)
+  # Which agent serves now (none: first install, or the single agent).
+  CUR=""
+  for s in a b; do
+    if [ -n "$OLD_PID" ] && [ "$(running_pid "$LABEL.$s")" = "$OLD_PID" ]; then CUR=$s; fi
+  done
+  NEW_SLOT=a
+  if [ "$CUR" = a ]; then NEW_SLOT=b; fi
+  NEW=$LABEL.$NEW_SLOT
+
+  # The idle agent may still be running: an earlier install's server finishing
+  # its calls, or (no server answered) one that is just starting.
+  n=0
+  while [ -n "$(running_pid "$NEW")" ]; do
+    p=$(health_field "$(health)" pid)
+    if [ -n "$p" ] && [ "$p" = "$(running_pid "$NEW")" ]; then
+      # It is the one serving now: use the other agent.
+      CUR=$NEW_SLOT OLD_PID=$p
+      if [ "$NEW_SLOT" = a ]; then NEW_SLOT=b; else NEW_SLOT=a; fi
+      NEW=$LABEL.$NEW_SLOT
+      continue
     fi
-  else
-    echo "==> Starting $SERVICE ($PLIST)"
-    "$LAUNCHCTL" bootstrap "gui/$(id -u)" "$PLIST" || die "launchctl bootstrap failed"
+    [ "$n" -lt "$((DRAIN + 120))" ] || die "$NEW is still running after $((DRAIN + 120))s: $LAUNCHCTL print $GUI/$NEW"
+    if [ $((n % 30)) -eq 0 ]; then
+      echo "    waiting for $NEW: the server of an earlier install is still finishing its calls"
+    fi
+    sleep 1
+    n=$((n + 1))
+  done
+
+  # Load it fresh (it's stopped, so bootout is instant): the new definition and code.
+  if loaded "$NEW"; then "$LAUNCHCTL" bootout "$GUI/$NEW" || die "launchctl bootout $NEW failed"; fi
+  echo "==> Starting $NEW on the new code"
+  "$LAUNCHCTL" bootstrap "$GUI" "$(plist_of "$NEW")" || die "launchctl bootstrap $NEW failed"
+
+  # Hand over: the serving server closes its port, the new one binds it.
+  if [ -n "$CUR" ]; then
+    echo "==> Handing over from $LABEL.$CUR (pid $OLD_PID)"
+    "$LAUNCHCTL" kill TERM "$GUI/$LABEL.$CUR" || die "launchctl kill TERM $LABEL.$CUR failed"
+  fi
+  if loaded "$LABEL"; then
+    echo "==> Moving off the single agent $LABEL: two agents take turns from now on"
+    # bootout returns when it has finished its calls: let that happen in the background.
+    nohup "$LAUNCHCTL" bootout "$GUI/$LABEL" >/dev/null 2>&1 &
+  fi
+  rm -f "$(plist_of "$LABEL")"
+  if [ -n "$active" ] && [ "$active" -gt 0 ]; then
+    echo "    $active call(s) running on pid $OLD_PID finish there; new calls go to the new server."
   fi
   wait_new_server "$OLD_PID"
   echo "    log: $LOG"
@@ -511,7 +543,7 @@ echo "==> Installed $REV to $TARGET"
 if $HTTP; then
   http_setup
 elif agent_loaded; then
-  echo "==> The shared server ($SERVICE) is loaded: restarting it on the new code"
+  echo "==> The shared server ($LABEL) is loaded: moving it to the new code"
   http_setup
 fi
 

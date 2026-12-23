@@ -4,10 +4,11 @@ import { pathToFileURL } from "node:url";
 
 // ---------------------------------------------------------------------------
 // The launchd agent that keeps the shared --http server running
-// (~/Library/LaunchAgents/com.toolshelf.mcp.plist). install.sh --http renders
-// launchd/com.toolshelf.mcp.plist.in with this file:
+// (~/Library/LaunchAgents/com.toolshelf.mcp.a.plist and .b.plist: two agents
+// take turns, see install.sh). install.sh --http renders
+// launchd/com.toolshelf.mcp.plist.in with this file, once per agent:
 //
-//   node dist/launchd.js --template F --node N --server S --components C --manifest M
+//   node dist/launchd.js --label L --template F --node N --server S --components C --manifest M
 //
 // prints the plist on stdout. Pure functions, so tests check the rendering
 // without touching launchd.
@@ -24,7 +25,12 @@ export const BASE_PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 /** Extra seconds launchd waits after the drain time before SIGKILL. */
 const EXIT_MARGIN_SEC = 60;
 
+/** The two agents that take turns (install.sh, "Two agents take turns"). */
+export const SLOT_LABELS = [`${LABEL}.a`, `${LABEL}.b`];
+
 export interface PlistInput {
+  /** com.toolshelf.mcp.a or .b; default .a. */
+  label?: string;
   node: string;
   server: string;
   home: string;
@@ -71,7 +77,7 @@ export function plistValues(i: PlistInput): PlistValues {
   }
   const state = set(e.XDG_STATE_HOME) ?? join(i.home, ".local", "state");
   return {
-    label: LABEL,
+    label: i.label ?? SLOT_LABELS[0],
     node: i.node,
     server: i.server,
     log: join(state, "toolshelf", "http.log"),
@@ -111,7 +117,11 @@ function cli(argv: string[]): void {
     return v;
   };
   const template = readFileSync(val("--template"), "utf-8");
+  const li = argv.indexOf("--label");
+  const label = li >= 0 ? argv[li + 1] : SLOT_LABELS[0];
+  if (!SLOT_LABELS.includes(label)) throw new Error(`launchd.js: --label must be one of ${SLOT_LABELS.join(", ")}`);
   const values = plistValues({
+    label,
     node: val("--node"),
     server: val("--server"),
     components: val("--components"),
