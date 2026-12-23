@@ -14,6 +14,7 @@ import {
 import { dirname, join, relative, sep } from "node:path";
 
 import { envFor, findTool, locate, versionsOf, type Manifest } from "./components.js";
+import { RunTracker, stopLeftovers } from "./leftovers.js";
 import { CACHE_ROOT, HOME, STATE_ROOT } from "./paths.js";
 import { Span, type Attrs } from "./telemetry.js";
 import { readToolsrc } from "./toolsrc.js";
@@ -48,6 +49,8 @@ export interface RunResult {
   truncated: boolean;
   logPath: string;
   selected: { tool: string; version: string }[];
+  /** Programs the run left running, which toolshelf stopped (sandbox mode) */
+  leftovers?: string[];
 }
 
 // Default output returned to the agent: ~8 KB (≈2k tokens). The full log is on disk.
@@ -618,6 +621,8 @@ export interface ExecOptions {
   header: string;
   /** Extra cleanup on timeout (e.g. `docker kill`), besides signalling the process group */
   onTimeout?: () => void;
+  /** Called with the child's pid once it has started */
+  onSpawn?: (pid: number) => void;
 }
 
 export type ExecResult = Omit<RunResult, "logPath" | "selected">;
@@ -641,6 +646,7 @@ export async function execLogged(file: string, args: string[], o: ExecOptions): 
     detached: true, // own process group, so a timeout kills the whole tree
     stdio: ["ignore", "pipe", "pipe"],
   });
+  if (child.pid) o.onSpawn?.(child.pid);
 
   const onData = (chunk: Buffer) => {
     log.write(chunk);
@@ -746,6 +752,9 @@ export async function runSandboxed(m: Manifest, req: RunRequest): Promise<RunRes
   });
   span.set({ "toolshelf.run_id": id });
 
+  // Records the command's descendants while it runs: see leftovers.ts.
+  const tracker = new RunTracker();
+  let leftovers: string[] | undefined;
   try {
     const r = await span.within("sandbox.exec", async (s) => {
       const r = await execLogged("/usr/bin/sandbox-exec", ["-f", profilePath, "/bin/zsh", "-f", "-c", req.command], {
@@ -754,6 +763,7 @@ export async function runSandboxed(m: Manifest, req: RunRequest): Promise<RunRes
         timeoutSec: req.timeoutSec,
         tailChars: req.tailChars,
         logPath,
+        onSpawn: (pid) => tracker.start(pid),
         header: `# toolshelf run ${id} (sandbox)\n# cwd: ${project}\n# tools: ${
           selected.map((s) => `${s.tool} ${s.version}`).join(", ") || "(none)"
         }\n# command: ${req.command}\n`,
@@ -761,8 +771,13 @@ export async function runSandboxed(m: Manifest, req: RunRequest): Promise<RunRes
       endExec(s, r);
       return r;
     });
-    return { ...r, logPath, selected };
+    // Daemons a test started and never stopped keep running after the command
+    // ends (detached ones escape the process group too). Stop them every time.
+    leftovers = await stopLeftovers(tracker, tmp);
+    if (leftovers.length) span.set({ "toolshelf.leftovers": leftovers.length });
+    return { ...r, logPath, selected, leftovers };
   } finally {
+    if (leftovers === undefined) await stopLeftovers(tracker, tmp);
     rmSync(tmp, { recursive: true, force: true });
   }
 }

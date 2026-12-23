@@ -23,6 +23,7 @@ import {
 import { loadBlocklist, matchBlocklist, recordBlocked } from "./blocklist.js";
 import { guideActive } from "./mode.js";
 import { readToolsrc } from "./toolsrc.js";
+import { summarizeLeftovers } from "./leftovers.js";
 import { ANDROID_SDK, DEFAULT_TAIL_KB, androidEnv, runSandboxed, sandboxDenied, validateProject } from "./sandbox.js";
 import { runDocker } from "./docker.js";
 import { execAttrs } from "./sandbox.js";
@@ -422,6 +423,11 @@ async function runTool(
       denied
         ? "note: the sandbox blocked a file operation (\"operation not permitted\" in the log), even if " +
           "the exit code looks fine. Writes are allowed only in the project and $TMPDIR (not /tmp, not ~)."
+        : "",
+      r.leftovers?.length
+        ? `note: the run left ${r.leftovers.length} process(es) running (${summarizeLeftovers(r.leftovers)}); ` +
+          "toolshelf stopped them. Nothing outlives a run: stop background processes in the test itself, " +
+          "and ask the user to start long-running servers."
         : "",
     ].filter(Boolean);
     const result = { content: [{ type: "text" as const, text: `${header.join("\n")}\n\n${r.tail}${staleNotice()}` }] };

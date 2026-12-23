@@ -20,7 +20,7 @@ Full design & runbooks: `~/Projects/Personal/zshrc/configured/Docs/AgentComponen
 | `get_defaults` | `default` / `autoload` versions from the manifest |
 | `get_component_env` | Shell exports (`JAVA_HOME`, `PATH`, …) for `{tool: version}`; agents prefix commands with them |
 | `resolve_toolsrc` | A project's `.toolsrc` → exports + the `tools` map for `run` |
-| `run` | Run a command in the macOS sandbox with approved versions: project-only writes (cwd must be a project: .git, package.json, pom.xml, … or an empty .toolshelf), sandbox-only caches, localhost/proxy-only network, secrets unreadable, minimal env, blocklist, timeout, log file. Temp files go in `$TMPDIR` (private per run; `/tmp` isn't writable), and the reply carries a note whenever the sandbox refused something, even on exit 0 |
+| `run` | Run a command in the macOS sandbox with approved versions: project-only writes (cwd must be a project: .git, package.json, pom.xml, … or an empty .toolshelf), sandbox-only caches, localhost/proxy-only network, secrets unreadable, minimal env, blocklist, timeout, log file. Temp files go in `$TMPDIR` (private per run; `/tmp` isn't writable), and the reply carries a note whenever the sandbox refused something, even on exit 0. Nothing outlives a run: processes it left running (a test's daemons, a background job) are stopped when it ends and named in the reply (`src/leftovers.ts`) |
 | `run` (`mode: "docker"`) | Untrusted code: a throwaway container from the one requested tool's pinned image (manifest `docker=`), project at `/work`, nothing else from the host, no caches between runs. `network: "none"` (default) or `"proxy"`: an internal per-run network whose only exit is a pinned forwarder to the zero-trust proxy. Needs Colima running |
 | `request_component` | Record a request for an unapproved version (`components_requests` in zsh). Never installs |
 | `colima_status` | Colima / Docker / k8s status |
@@ -165,7 +165,8 @@ blocklist and state, so your real ones are never read or written.
 | `versions.test.mjs` | default/exact/prefix matching (`2` ≠ `25`), ambiguity, disk health, `envFor` |
 | `blocklist.test.mjs` | fail-closed loading, matching, `blocked.jsonl` records |
 | `project.test.mjs` | what counts as a project (markers, private dirs, symlinks), `.toolsrc`, proxy |
-| `sandbox.test.mjs` | real `sandbox-exec` runs: writes, secrets, env, network, `$TMPDIR`, timeout, tail, logs |
+| `sandbox.test.mjs` | real `sandbox-exec` runs: writes, secrets, env, network, `$TMPDIR`, timeout, tail, logs, leftovers stopped |
+| `leftovers.test.mjs` | finding a run's leftover processes (recorded descendants, its temp folder), SIGTERM then SIGKILL; process tests need a terminal (`/bin/ps` is setuid) |
 | `server.test.mjs` | the MCP server over stdio: tools, blocked `run`, `request_component`, the sandbox note |
 | `http.test.mjs` | `--http`: token, Host/Origin/auth refusals, `/health`, MCP over HTTP, `--bridge`, SIGTERM drain |
 | `launchd.test.mjs` | the launchd agent's rendering: env from install time, escaping, `plutil -lint` |
