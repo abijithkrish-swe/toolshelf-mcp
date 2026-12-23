@@ -160,17 +160,18 @@ test("timeout kills the whole process group, and no later command starts", { ski
 test("processes left running after the command are stopped and reported", { skip }, async () => {
   // 1. A background job the command never waits for (seen by the tracker).
   // 2. A daemon that double-forks into its own session at once, like a test
-  //    harness's, from a binary in $TMPDIR (found by the run's temp folder).
+  //    harness's, from a script in $TMPDIR (found by the run's temp folder).
+  //    A script, not a copy of /bin/sleep: macOS kills copied Apple binaries.
   const r = await run(
     "/bin/sleep 304 </dev/null >/dev/null 2>&1 &!\n" +
-      'cp /bin/sleep "$TMPDIR/acn-dev"\n' +
-      `/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid(); exec "$ENV{TMPDIR}/acn-dev", "305"' </dev/null >/dev/null 2>&1\n` +
+      'print "while :; do /bin/sleep 305; done" > "$TMPDIR/acn-dev"\n' +
+      `/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid(); exec "/bin/zsh", "-f", "$ENV{TMPDIR}/acn-dev"' </dev/null >/dev/null 2>&1\n` +
       "/bin/sleep 2.5; echo started", // > one tracker poll (1 s)
   );
   assert.equal(r.exitCode, 0, r.tail);
-  assert.deepEqual([...r.leftovers].sort(), ["acn-dev", "sleep"]);
+  assert.deepEqual([...r.leftovers].sort(), ["sleep", "sleep", "zsh"]);
   const ps = spawnSync("/bin/ps", ["-A", "-o", "command="], { encoding: "utf-8" }).stdout;
-  assert.doesNotMatch(ps, /sleep 304$|acn-dev 305$/m, "a leftover is still running");
+  assert.doesNotMatch(ps, /sleep 30[45]$|acn-dev$/m, "a leftover is still running");
 
   const clean = await run("echo hi");
   assert.deepEqual(clean.leftovers, []);

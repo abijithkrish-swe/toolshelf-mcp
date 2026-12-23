@@ -6,7 +6,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DIST, IN_SANDBOX } from "./helpers.mjs";
@@ -97,17 +97,22 @@ test("a detached descendant seen while the command ran is stopped after it ends"
   assert.equal(alive(other.pid), true, "an unrelated process was stopped");
 });
 
-test("a process running from the temp folder is stopped even if never seen", { skip }, async () => {
-  const bin = join(tmp, "acn-dev");
-  copyFileSync("/bin/sleep", bin);
-  const d = spawn(bin, ["3073"], { detached: true, stdio: "ignore" });
+test("a process running from the temp folder is stopped even if never seen, with its children", { skip }, async () => {
+  // A script, not a copy of /bin/sleep: macOS SIGKILLs a copied Apple binary
+  // at launch (exit 137), so it would never be running to find.
+  const script = join(tmp, "acn-dev");
+  writeFileSync(script, "while :; do /bin/sleep 3073; done\n");
+  const d = spawn("/bin/zsh", ["-f", script], { detached: true, stdio: "ignore" });
   d.unref();
   killLater(d.pid);
-  await wait(200);
+  await wait(300);
+  const child = await pidOf("sleep 3073");
+  killLater(child);
   const stopped = await L.stopLeftovers(new L.RunTracker(), tmp, 1000);
-  assert.deepEqual(stopped, ["acn-dev"]);
+  assert.deepEqual(stopped.sort(), ["sleep", "zsh"]);
   await wait(200);
-  assert.equal(alive(d.pid), false);
+  assert.equal(alive(d.pid), false, "the script is still running");
+  assert.equal(alive(child), false, "its child is still running");
 });
 
 test("SIGKILL after the grace time when SIGTERM is ignored", { skip }, async () => {

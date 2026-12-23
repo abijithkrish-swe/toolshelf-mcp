@@ -149,6 +149,10 @@ export async function stopLeftovers(tracker: RunTracker, tmp: string, graceMs = 
     for (let round = 0; round < 3; round++) {
       const rows = await snapshot();
       tracker.absorb(rows);
+      // Processes found by the temp folder may have children of their own:
+      // record them too, then collect their trees before signalling anything.
+      for (const r of pickLeftovers(rows, tracker.known, tmp, [process.pid])) tracker.known.set(r.pid, r.start);
+      tracker.absorb(rows);
       const found = pickLeftovers(rows, tracker.known, tmp, [process.pid]).filter((r) => !signalled.has(r.pid));
       if (found.length === 0) break;
       const names = await programNames(found.map((r) => r.pid));
