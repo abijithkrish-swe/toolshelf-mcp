@@ -17,6 +17,7 @@ import { dirname, join, relative, sep } from "node:path";
 
 import { envFor, findTool, locate, versionsOf, type Manifest } from "./components.js";
 import { RunTracker, stopLeftovers } from "./leftovers.js";
+import { goRunEnded, goRunStarted } from "./gocache.js";
 import { CACHE_ROOT, HOME, STATE_ROOT } from "./paths.js";
 import { Span, type Attrs } from "./telemetry.js";
 import { readToolsrc } from "./toolsrc.js";
@@ -789,6 +790,7 @@ export async function runSandboxed(m: Manifest, req: RunRequest): Promise<RunRes
   // Records the command's descendants while it runs: see leftovers.ts.
   const tracker = new RunTracker();
   let leftovers: string[] | undefined;
+  goRunStarted();
   try {
     const r = await span.within("sandbox.exec", async (s) => {
       const r = await execLogged("/usr/bin/sandbox-exec", ["-f", profilePath, "/bin/zsh", "-f", "-c", req.command], {
@@ -813,6 +815,8 @@ export async function runSandboxed(m: Manifest, req: RunRequest): Promise<RunRes
   } finally {
     if (leftovers === undefined) await stopLeftovers(tracker, tmp);
     removeTree(tmp);
+    // A size limit for the Go build cache, checked when no run is going: gocache.ts.
+    goRunEnded(env.GOCACHE);
   }
 }
 

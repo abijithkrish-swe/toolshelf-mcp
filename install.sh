@@ -117,10 +117,16 @@ wait_new_server() {
   limit=${TOOLSHELF_HTTP_WAIT_SEC:-$((DRAIN + 120))}
   waited=0
   while [ "$waited" -lt "$limit" ]; do
-    pid=$(health_field "$(health)" pid)
+    h=$(health)
+    pid=$(health_field "$h" pid)
     if [ -n "$pid" ] && [ "$pid" != "$old" ]; then
       echo "==> toolshelf server is up: http://127.0.0.1:$HTTP_PORT/mcp (pid $pid)"
       return 0
+    fi
+    # Every 30 s while the old server drains: how many calls, how long at most.
+    if [ "$waited" -gt 0 ] && [ $((waited % 30)) -eq 0 ]; then
+      n=$(health_field "$h" active)
+      echo "    still waiting: ${n:-?} call(s) running on pid ${old:-?}, ${waited}s so far (at most $((limit - waited))s more)"
     fi
     sleep 1
     waited=$((waited + 1))
@@ -548,3 +554,5 @@ if [ "$OLD_NODE" != "$NODE_BIN/node" ]; then
 else
   echo "Other apps (Codex / ChatGPT, Claude app, Cursor): ./install.sh $pc"
 fi
+
+echo "==> Done: toolshelf $REV is installed."
