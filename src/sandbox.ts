@@ -1,7 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   createWriteStream,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -705,6 +707,38 @@ export async function execLogged(file: string, args: string[], o: ExecOptions): 
   return { exitCode, signal, timedOut, durationMs, tail, truncated };
 }
 
+/**
+ * Delete a run's temp folder, even where the run made folders read-only (Go's
+ * module cache, test fixtures): rmSync gives up with EACCES there, and in Dec
+ * 2026 88 run folders had piled up that way. Make every folder writable, then
+ * delete again. Never follows symlinks out of the tree.
+ */
+export function removeTree(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    return;
+  } catch {
+    /* read-only folders inside: fix permissions below */
+  }
+  const makeWritable = (d: string) => {
+    try {
+      chmodSync(d, 0o700);
+      for (const e of readdirSync(d)) {
+        const p = join(d, e);
+        if (lstatSync(p).isDirectory()) makeWritable(p);
+      }
+    } catch {
+      /* gone, or not ours */
+    }
+  };
+  makeWritable(dir);
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    /* a leftover still writing into it: never fail the run over its temp folder */
+  }
+}
+
 export async function runSandboxed(m: Manifest, req: RunRequest): Promise<RunResult> {
   const span = req.span ?? new Span("toolshelf.run");
   const id = runId();
@@ -778,7 +812,7 @@ export async function runSandboxed(m: Manifest, req: RunRequest): Promise<RunRes
     return { ...r, logPath, selected, leftovers };
   } finally {
     if (leftovers === undefined) await stopLeftovers(tracker, tmp);
-    rmSync(tmp, { recursive: true, force: true });
+    removeTree(tmp);
   }
 }
 
