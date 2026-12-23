@@ -27,7 +27,7 @@ import { summarizeLeftovers } from "./leftovers.js";
 import { ANDROID_SDK, DEFAULT_TAIL_KB, androidEnv, runSandboxed, sandboxDenied, validateProject } from "./sandbox.js";
 import { runDocker } from "./docker.js";
 import { execAttrs } from "./sandbox.js";
-import { REQUESTS_PATH, cliEnv } from "./paths.js";
+import { REQUESTS_PATH, cliEnv, colimaMountInotify } from "./paths.js";
 import { loadInstructions } from "./instructions.js";
 import { commandName, flush, setClient, startSpan, type Span } from "./telemetry.js";
 import { staleNotice } from "./stale.js";
@@ -264,7 +264,8 @@ server.tool(
       .describe(
         'sandbox (default): macOS sandbox with the approved host tools. docker: for untrusted code — ' +
           "a throwaway container from the one requested tool's pinned image, project mounted at /work, " +
-          "nothing else from the host. Needs Colima running.",
+          "nothing else from the host. Needs Colima running. File-change events don't reach containers " +
+          "(Colima runs with --mount-inotify=false): a watch or hot-reload mode must poll.",
       ),
     network: z
       .enum(["none", "proxy"])
@@ -495,8 +496,9 @@ server.tool(
       `Docker context: ${context.ok ? context.out : "none"}`,
       `Kubernetes context: ${kube.ok ? kube.out : "none"}`,
       `Containers:\n${ps.ok ? ps.out : "Docker not reachable"}`,
+      inotifyNote(),
     ];
-    return text(sections.join("\n\n"));
+    return text(sections.filter(Boolean).join("\n\n"));
   },
 );
 
@@ -512,7 +514,8 @@ server.tool(
   },
   async ({ kubernetes }) => {
     const k8s = kubernetes !== false;
-    const command = k8s ? "colima start --kubernetes" : "colima start";
+    // Same flags as the user's costart / costart_lite: file watching off (it kept dockerd at ~120% CPU).
+    const command = k8s ? "colima start --kubernetes --mount-inotify=false" : "colima start --kubernetes=false --mount-inotify=false";
     return {
       content: [{
         type: "text",
@@ -594,6 +597,20 @@ server.tool(
 // colima logs as `time=… level=info msg="…"`; keep just the messages
 function colimaMsgs(s: string): string {
   return s.replace(/^.*?msg="(.*)"\s*$/gm, "  $1");
+}
+
+/** What agents must know about file-change events in containers (Colima's mountInotify). */
+function inotifyNote(): string {
+  const on = colimaMountInotify();
+  if (on === false) {
+    return "File watching: off (--mount-inotify=false). Files sync, but containers get no change events: " +
+      "a watch or hot-reload mode inside a container must poll (e.g. CHOKIDAR_USEPOLLING=1, Vite server.watch.usePolling).";
+  }
+  if (on === true) {
+    return "File watching: on (mountInotify: true). It watches all of ~ and costs dockerd CPU on every file change; " +
+      "ask the user to restart Colima with costart_lite (turns it off) when hot-reload isn't needed.";
+  }
+  return "";
 }
 
 // ---------------------------------------------------------------------------
