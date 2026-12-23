@@ -8,6 +8,9 @@ import { DIST, setupHome } from "./helpers.mjs";
 
 const env = setupHome();
 after(env.cleanup);
+// The user's shell exports COLIMA_HOME (~/.config/colima), which colimaHome()
+// prefers: without this the tests read the real config.
+delete process.env.COLIMA_HOME;
 const { colimaMountInotify } = await import(`${DIST}/paths.js`);
 const xdgDir = join(process.env.XDG_CONFIG_HOME, "colima", "default");
 const dotDir = join(process.env.HOME, ".colima", "default");
