@@ -166,7 +166,8 @@ blocklist and state, so your real ones are never read or written.
 | `blocklist.test.mjs` | fail-closed loading, matching, `blocked.jsonl` records |
 | `project.test.mjs` | what counts as a project (markers, private dirs, symlinks), `.toolsrc`, proxy |
 | `sandbox.test.mjs` | real `sandbox-exec` runs: writes, secrets, env, network, `$TMPDIR`, timeout, tail, logs, leftovers stopped |
-| `leftovers.test.mjs` | finding a run's leftover processes (recorded descendants, its temp folder), SIGTERM then SIGKILL; process tests need a terminal (`/bin/ps` is setuid) |
+| `leftovers.test.mjs` | finding a run's leftover processes (recorded descendants, its temp folder), SIGSTOP, then SIGTERM, then SIGKILL; process tests need a terminal (`/bin/ps` is setuid) |
+| `docker.test.mjs` | docker mode against a fake `docker` CLI: the container is removed whenever a run ends, even when `docker kill` fails on a timeout |
 | `server.test.mjs` | the MCP server over stdio: tools, blocked `run`, `request_component`, the sandbox note |
 | `http.test.mjs` | `--http`: token, Host/Origin/auth refusals, `/health`, MCP over HTTP, `--bridge`, SIGTERM drain |
 | `launchd.test.mjs` | the launchd agent's rendering: env from install time, escaping, `plutil -lint` |

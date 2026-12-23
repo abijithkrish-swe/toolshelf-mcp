@@ -206,6 +206,13 @@ export async function runDocker(m: Manifest, req: DockerRunRequest): Promise<Run
 
     args.push("--entrypoint", "sh", image, "-c", req.command);
 
+    // Always remove the container when the run ends, and wait for it. On a
+    // timeout `docker kill` can fail or hang (a slow VM under load), and
+    // killing the `docker run` client never stops the container, --rm or not:
+    // in Dec 2026 a timed-out vitest run kept a container at 100% CPU for
+    // hours. After a normal exit --rm already removed it ("No such container").
+    cleanup.unshift(["rm", "-f", name]);
+
     // Includes pulling the image when it's missing (`--pull missing`).
     const r = await span.within("docker.exec", async (s) => {
       const r = await execLogged(dockerBin(), args, {
@@ -227,8 +234,12 @@ export async function runDocker(m: Manifest, req: DockerRunRequest): Promise<Run
     return { ...r, logPath, selected: [{ tool, version }] };
   } finally {
     if (cleanup.length) {
-      await span.within("docker.cleanup", async () => {
-        for (const c of cleanup) await docker(c).catch(() => {});
+      await span.within("docker.cleanup", async (s) => {
+        for (const c of cleanup) {
+          const out = await docker(c).catch(() => "");
+          // `rm -f` prints the name only when the container was still there
+          if (c[0] === "rm" && c[2] === name && out === name) s.set({ "toolshelf.container_left": true });
+        }
       });
     }
     cleanup = [];
