@@ -21,6 +21,7 @@ const KEY_TO_TOOL: Record<string, string> = {
   PNPM: "pnpm",
   AGENT_BROWSER: "agent-browser",
   COCOAPODS: "cocoapods",
+  NEOVIM: "neovim",
   MYSQL_DEFAULT_VER: "mysql",
 };
 
