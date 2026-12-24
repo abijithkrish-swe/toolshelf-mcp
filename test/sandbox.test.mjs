@@ -89,6 +89,13 @@ test("$TMPDIR is private to the run and removed afterwards", { skip }, async () 
   assert.equal(s.sandboxDenied(r.logPath), false);
 });
 
+test("tool state ($XDG_STATE_HOME: logs, swap) is writable and per run", { skip }, async () => {
+  const r = await run('mkdir -p "$XDG_STATE_HOME/nvim/logs" && echo ok > "$XDG_STATE_HOME/nvim/logs/x" && cat "$XDG_STATE_HOME/nvim/logs/x" && case "$XDG_STATE_HOME" in "$TMPDIR"/*) echo in-tmp;; esac');
+  assert.equal(r.exitCode, 0, r.tail);
+  assert.match(r.tail, /ok\s+in-tmp/);
+  assert.equal(s.sandboxDenied(r.logPath), false, r.tail);
+});
+
 test("here-documents and =(…) work (zsh temp files go to $TMPDIR, not /tmp)", { skip }, async () => {
   const r = await run("cat <<'EOF'\nheredoc-ok\nEOF\ncat =(echo procsub-ok)");
   assert.equal(r.exitCode, 0, r.tail);

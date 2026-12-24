@@ -293,6 +293,11 @@ function buildEnv(
     // zsh writes here-documents (`python - <<'EOF'`) and `=(…)` to $TMPPREFIX*,
     // default /tmp/zsh, not to $TMPDIR. /tmp isn't writable here.
     TMPPREFIX: join(tmp, "zsh"),
+    // Tool state (logs, swap, history) goes to $XDG_STATE_HOME, default
+    // ~/.local/state, which the sandbox can't write: Neovim printed errors on
+    // every run (its log and swap dirs). A run's state is scratch: keep it in
+    // the run's temp folder.
+    XDG_STATE_HOME: join(tmp, "state"),
     // adb/fastboot from the Android SDK's platform-tools, after the components
     PATH: [...comp.path, ...androidPlatformTools(), ...SYSTEM_PATH].join(":"),
     // proxy (curl, npm, cargo, go honour these)
