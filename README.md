@@ -53,7 +53,7 @@ or test leaves the live install untouched (`--skip-tests` to bypass).
 | `--manifest FILE` | env `COMPONENTS_MANIFEST`, else `~/.config/components/components.conf` |
 | `--register` | off |
 | `--skip-tests` | off: tests run before every install |
-| `--print-config` | print how to register in Codex / ChatGPT, the Claude app and Cursor, then exit; with `--http`, for the shared server (Claude Code too) |
+| `--print-config [APP…]` | alone: one line per app (Claude Code, Codex, Claude app, Cursor, Antigravity) saying whether it's connected; with apps (`codex cursor`, or `all`): only their steps. Then exits; with `--http`, for the shared server |
 | `--http` | also install or restart the shared server's launchd agent (below) |
 | `--http-restart` | no build: rewrite the agent from this shell's env and restart the server |
 | `--http-uninstall` | no build: stop and remove the agent; the token is kept |
@@ -70,13 +70,17 @@ non-default layouts work at runtime. It registers **Claude Code**: the default
 config and `~/.config/claude-personal` (`myclaude`), via `claude mcp add`.
 
 **Other apps you register by hand**, so you see every change to their
-configs. `./install.sh --print-config` prints, with this machine's paths:
+configs. `./install.sh --print-config` lists the apps and which are
+connected; `./install.sh --print-config <app>…` (or `all`) prints their steps,
+with this machine's paths:
 - **Codex** (the CLI, and Codex in the ChatGPT app; both use
   `~/.codex/config.toml`): one `codex mcp add …` command. It uses the
   ChatGPT app's bundled `codex` when none is on PATH.
 - **Claude app** (Chat / Cowork): the JSON for `mcpServers` in
   `~/Library/Application Support/Claude/claude_desktop_config.json`.
 - **Cursor:** the same JSON, for `~/.cursor/mcp.json`.
+- **Antigravity** (the app): the same JSON, for `~/.gemini/config/mcp_config.json`
+  (the path the app's code names; the older IDE and the `agy` CLI use others).
 
 Install prints this on the first install and whenever the node path changes,
 because every registration points at that absolute path. Restart each app
@@ -132,7 +136,8 @@ curl -s 127.0.0.1:7341/health       # {"status":"ok","active":0,"pid":…}
     `dist/index.js --bridge --client NAME`, a stdio → HTTP forwarder that reads
     the token file itself.
 - **Rotate the token:** delete the file, then `./install.sh --http-restart`.
-- **Setting up each app:** `./install.sh --print-config --http` prints numbered
+- **Setting up each app:** `./install.sh --print-config --http` shows which
+  apps use the shared server; `… --print-config --http <app>…` prints numbered
   steps with this Mac's paths. It finds every Claude desktop app
   (`Application Support/Claude*`); one other than `Claude` gets
   `--config <its suffix>`, e.g. `Claude-Personal` → `--config personal`, so
@@ -182,7 +187,7 @@ blocklist and state, so your real ones are never read or written.
 | `launchd.test.mjs` | the launchd agent's rendering: env from install time, escaping, `plutil -lint` |
 | `install-http.test.mjs` | `install.sh --http-restart/--http-uninstall` against a fake `launchctl` (two agents, draining, the old single agent) and LaunchAgents dir |
 | `handover.test.mjs` | two real servers on one port: the new one takes over on SIGTERM, the old exits 0; the second at login steps aside; a stray SIGTERM exits 1 |
-| `print-config.test.mjs` | `--print-config` (stdio and `--http`), quoting, the headers helper, no token printed |
+| `print-config.test.mjs` | `--print-config` (stdio and `--http`), the app table and choosing apps, quoting, the headers helper, no token printed |
 | `stale.test.mjs` | the "reconnect toolshelf" note after an install |
 
 The real-sandbox tests skip themselves when they run inside toolshelf's own

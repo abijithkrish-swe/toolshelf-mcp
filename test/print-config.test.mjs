@@ -33,7 +33,10 @@ const runInstall = (...args) => execFileSync("sh", [INSTALL, ...args, "--compone
   encoding: "utf-8",
   env: { ...process.env, PATH: "/usr/bin:/bin", HOME: env.home, XDG_CONFIG_HOME: join(env.home, ".config") },
 });
-const out = runInstall("--print-config");
+// Antigravity's folder with its (empty) MCP file, as on the user's Mac
+const agConfig = join(env.home, ".gemini", "config", "mcp_config.json");
+put(agConfig, "");
+const out = runInstall("--print-config", "all");
 
 /** The "toolshelf": {…} entries to paste, in order. */
 const entries = (text) => [...text.matchAll(/^    "toolshelf": \{\n[\s\S]*?\n    \}$/gm)]
@@ -47,13 +50,17 @@ test("plain --print-config stays stdio: no bridge, no HTTP", () => {
   assert.doesNotMatch(out, /--bridge|127\.0\.0\.1:7341/);
 });
 
-test("stdio: numbered steps for Codex, each Claude app and Cursor; nothing is installed", () => {
+test("stdio: numbered steps for every app; nothing is installed", () => {
   assert.deepEqual(steps(out), [
-    "STEP 1  Codex: the CLI and Codex in the ChatGPT app",
-    "STEP 2  Claude app (Chat / Cowork)",
-    "STEP 3  Claude app: Claude-Personal",
-    "LAST STEP  Cursor (Grok Build)",
+    "STEP 1  Claude Code: every config (the default, and myclaude's)",
+    "STEP 2  Codex: the CLI and Codex in the ChatGPT app",
+    "STEP 3  Claude app (Chat / Cowork)",
+    "STEP 4  Claude app: Claude-Personal",
+    "STEP 5  Cursor (Grok Build)",
+    "STEP 6  Antigravity (the app)",
   ]);
+  assert.ok(copyLines(out).includes("./install.sh --register"));
+  assert.ok(copyLines(out).includes(agConfig));
   assert.ok(out.includes(`    ${join(support, "Claude", "claude_desktop_config.json")}\n`));
   assert.ok(out.includes(`    ${join(support, "Claude-Personal", "claude_desktop_config.json")}\n`));
   assert.doesNotMatch(out, /Claude-Empty/);
@@ -63,7 +70,7 @@ test("stdio: numbered steps for Codex, each Claude app and Cursor; nothing is in
 
 test("stdio: the entries are valid JSON with this machine's paths", () => {
   const want = { command: node, args: [server], env: { COMPONENTS: env.components, COMPONENTS_MANIFEST: env.manifestPath } };
-  assert.deepEqual(entries(out), [want, want, want]);
+  assert.deepEqual(entries(out), [want, want, want, want]);
 });
 
 test("stdio: the Codex part sets tool approvals: read tools approved, run prompts", () => {
@@ -87,7 +94,7 @@ test("stdio: the Codex commands are quoted for paths with spaces, one command pe
 // --- --print-config --http: the shared server ---------------------------------
 const token = "e".repeat(64);
 put(join(env.home, ".config", "toolshelf", "token"), `${token}\n`, 0o600);
-const httpOut = runInstall("--print-config", "--http");
+const httpOut = runInstall("--print-config", "--http", "all");
 const personal = join(env.home, ".config", "claude-personal");
 /** The JSON argument of a `claude mcp add-json toolshelf '<json>' --scope user` line, unquoted. */
 const addJson = (line) => JSON.parse(/add-json toolshelf '(.*)' --scope user$/.exec(line)[1].replace(/'\\''/g, "'"));
@@ -105,7 +112,8 @@ test("--http: numbered steps, Claude Code first, a troubleshooting part last", (
     "STEP 2  Codex: the CLI and Codex in the ChatGPT app (one file for both)",
     "STEP 3  Claude app (Chat / Cowork)",
     "STEP 4  Claude app: Claude-Personal",
-    "LAST STEP  Cursor (Grok Build)",
+    "STEP 5  Cursor (Grok Build)",
+    "STEP 6  Antigravity (the app)",
     "IF SOMETHING DOESN'T WORK",
   ]);
   const lines = copyLines(httpOut);
@@ -137,7 +145,38 @@ test("--http: Codex, each Claude app and Cursor start the bridge; Claude-Persona
     { command: node, args: [server, "--bridge", "--client", "claude-app"] },
     { command: node, args: [server, "--bridge", "--client", "claude-app", "--config", "personal"] },
     { command: node, args: [server, "--bridge", "--client", "cursor"] },
+    { command: node, args: [server, "--bridge", "--client", "antigravity"] },
   ]);
+});
+
+// --- Choosing apps: a short table first, then only the steps asked for ---------
+test("--print-config alone: one line per app with its state, no steps", () => {
+  // Cursor already uses the bridge; Claude-Personal still has its own toolshelf;
+  // Antigravity's file is empty.
+  put(join(env.home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { toolshelf: { command: node, args: [server, "--bridge"] } } }));
+  put(join(support, "Claude-Personal", "claude_desktop_config.json"), JSON.stringify({ mcpServers: { toolshelf: { command: node, args: [server] } } }));
+  const menu = runInstall("--print-config", "--http");
+  const line = (app) => menu.split("\n").find((l) => l.startsWith(`  ${app} `)) || "";
+  assert.deepEqual(steps(menu), []);
+  assert.match(line("cursor"), /done \(shared server\)$/);
+  assert.match(line("antigravity"), /not set up$/);
+  assert.match(line("claude-app"), /Claude-Personal: old: own toolshelf, redo$/);
+  assert.ok(copyLines(menu).includes("./install.sh --print-config --http antigravity"), menu);
+  assert.ok(!menu.includes(token));
+  // the same file, read without --http: its own toolshelf is what's wanted there
+  assert.match(runInstall("--print-config").split("\n").find((l) => l.startsWith("  claude-app ")), /Claude-Personal: done$/);
+  put(join(support, "Claude-Personal", "claude_desktop_config.json"), "{}");
+});
+
+test("--print-config APP...: only those apps, numbered from 1, in the usual order", () => {
+  const some = runInstall("--print-config", "--http", "antigravity", "cursor");
+  assert.deepEqual(steps(some), ["STEP 1  Cursor (Grok Build)", "STEP 2  Antigravity (the app)", "IF SOMETHING DOESN'T WORK"]);
+  assert.doesNotMatch(some, /claude mcp|codex/i);
+});
+
+test("app names without --print-config, or unknown ones, are refused", () => {
+  assert.throws(() => runInstall("cursor"), /go with --print-config/);
+  assert.throws(() => runInstall("--print-config", "vscode"));
 });
 
 test("--http: each JSON file gets a check line that works", () => {

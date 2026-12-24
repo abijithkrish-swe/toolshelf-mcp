@@ -15,9 +15,12 @@
 #   --register         also (re)register in Claude Code (user scope) — default
 #                      config and ~/.config/claude-personal if it exists; with
 #                      --http, over HTTP to the shared server
-#   --print-config     only print how to register in the other apps (Codex /
-#                      ChatGPT, Claude app, Cursor), with this machine's paths;
-#                      with --http, for the shared server (Claude Code too)
+#   --print-config [APP...]
+#                      only print how to connect other apps, with this
+#                      machine's paths; with --http, to the shared server.
+#                      No APP: one line per app (connected or not). APP: the
+#                      steps for claude-code, codex, claude-app, cursor,
+#                      antigravity, or all
 #   --skip-tests       don't run the test suite before installing (it runs in a
 #                      fake $HOME and takes a few seconds; a failure aborts)
 #   --http             also run toolshelf as one shared local server (launchd
@@ -66,6 +69,7 @@ MANIFEST=${COMPONENTS_MANIFEST:-$HOME/.config/components/components.conf}
 REGISTER=false
 RUN_TESTS=true
 PRINT_ONLY=false
+APPS=""          # --print-config APP...: whose steps to print
 HTTP=false
 HTTP_ACTION=""   # restart | uninstall (no build)
 
@@ -85,10 +89,14 @@ while [ $# -gt 0 ]; do
       [ -z "$HTTP_ACTION" ] || die "use one of --http-restart, --http-uninstall"
       HTTP_ACTION=${1#--http-} ;;
     -h|--help)      usage; exit 0 ;;
+    claude-code|codex|claude-app|cursor|antigravity|all) APPS="$APPS $1" ;;
     *)              usage >&2; exit 2 ;;
   esac
   shift
 done
+if [ -n "$APPS" ] && ! $PRINT_ONLY; then
+  die "app names ($APPS ) go with --print-config"
+fi
 if [ -n "$HTTP_ACTION" ]; then
   if $HTTP || $REGISTER || $PRINT_ONLY; then
     die "--http-$HTTP_ACTION doesn't build or register: use it alone (with --prefix/--components/--manifest)"
@@ -333,50 +341,6 @@ EOF
   done
 }
 
-print_config() {
-  find_codex
-  server=$TARGET/dist/index.js
-  cat <<EOF
-
-toolshelf: register it in your other apps (one toolshelf per app session)
-=========================================================================
-Do the steps for the apps you use. Lines indented by 4 spaces are what you
-copy. Claude Code is done by ./install.sh --register.
-EOF
-  step "STEP 1  Codex: the CLI and Codex in the ChatGPT app"
-  cat <<EOF
-a) Run (the first line may say there's nothing to remove; that's fine):
-    $cx mcp remove toolshelf
-    $cx mcp add toolshelf --env $(sq "COMPONENTS=$COMPONENTS") --env $(sq "COMPONENTS_MANIFEST=$MANIFEST") -- $(sq "$NODE_BIN/node") $(sq "$server")
-b) Open ~/.codex/config.toml. At the end of the [mcp_servers.toolshelf] section
-   that a) wrote, add:
-    default_tools_approval_mode = "approve"
-   and right after that section, add this one:
-    [mcp_servers.toolshelf.tools.run]
-    approval_mode = "prompt"
-   Read-only tools then run without asking and run asks each time. Without
-   them Codex in the ChatGPT app refuses every toolshelf call. a) drops them:
-   add them again whenever you repeat a).
-c) Check:
-    $cx mcp get toolshelf
-d) Quit and reopen the ChatGPT app; start Codex CLI sessions again.
-EOF
-  claude_app_steps 2 stdio_entry ""
-  step "LAST STEP  Cursor (Grok Build)"
-  cat <<EOF
-a) Open ~/.cursor/mcp.json. Inside "mcpServers": { … }, replace the "toolshelf"
-   entry, or add it. If the file doesn't exist, create it as
-   { "mcpServers": { <the entry> } }.
-$(stdio_entry)
-b) Check:
-$(json_check "$HOME/.cursor/mcp.json")
-c) Restart the app.
-
-Old entries: remove any server that points at the retired MyComponentsMCP
-(Codex: $cx mcp list, then $cx mcp remove <name>; the apps: delete it from the JSON).
-EOF
-}
-
 # The shared --http server. Claude Code talks HTTP and gets the token from
 # bin/toolshelf-headers (headersHelper), so ~/.claude.json never holds it.
 # The other apps start `index.js --bridge` (stdio), which reads the token file
@@ -387,25 +351,115 @@ claude_http_json() {  # CONFIG-LABEL
     console.log(JSON.stringify({ type: "http", url: u, headersHelper: h }));' \
     "http://127.0.0.1:$HTTP_PORT/mcp" "$(sq "$TARGET/bin/toolshelf-headers") claude-code $1"
 }
-print_config_http() {
-  find_codex
-  server=$TARGET/dist/index.js
-  cat <<EOF
+# --- Which apps, and are they connected? --------------------------------------
+# --print-config alone prints one line per app (connected or not) and how to
+# show one app's steps; --print-config APP... prints only those steps.
+APP_NAMES="claude-code codex claude-app cursor antigravity"
+AG_CONFIG=$HOME/.gemini/config/mcp_config.json   # the Antigravity app's MCP file
+app_found() {
+  case $1 in
+    claude-code) [ -e "$HOME/.claude.json" ] || [ -d "$HOME/.claude" ] ;;
+    codex)       [ -d "$HOME/.codex" ] || [ -n "$codex" ] ;;
+    claude-app)  claude_apps | cut -f1 | while IFS= read -r d; do [ -d "$d" ] && echo y; done | grep -q y ;;
+    cursor)      [ -d "$HOME/.cursor" ] ;;
+    antigravity) [ -d "$HOME/.gemini/config" ] ;;
+  esac
+}
+# A JSON config's "toolshelf" entry: none | own (its own toolshelf) | shared
+json_state() {
+  if [ ! -s "$1" ]; then echo none; return 0; fi
+  "$NODE_BIN/node" -e 'let t; try { t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf-8"));
+      t = (t.mcpServers || {}).toolshelf } catch { t = undefined }
+    console.log(!t ? "none" : (t.url || (t.args || []).includes("--bridge")) ? "shared" : "own")' "$1"
+}
+toml_state() {
+  if [ ! -f "$1" ] || ! grep -q '^\[mcp_servers\.toolshelf\]' "$1"; then echo none; return 0; fi
+  if sed -n '/^\[mcp_servers\.toolshelf\]/,/^\[/p' "$1" | grep -q -- '--bridge'; then echo shared; else echo own; fi
+}
+state_word() {
+  case $1 in
+    none)   echo "not set up" ;;
+    shared) if $HTTP; then echo "done (shared server)"; else echo "uses the shared server"; fi ;;
+    own)    if $HTTP; then echo "old: own toolshelf, redo"; else echo "done"; fi ;;
+  esac
+}
+app_state() {  # APP: one line, e.g. "done (shared server)" or "claude: done; myclaude: not set up"
+  if ! app_found "$1"; then echo "-  (not found on this Mac)"; return 0; fi
+  case $1 in
+    claude-code)
+      s="claude: $(state_word "$(json_state "$HOME/.claude.json")")"
+      if [ -d "$PERSONAL" ]; then s="$s; myclaude: $(state_word "$(json_state "$PERSONAL/.claude.json")")"; fi
+      echo "$s" ;;
+    codex)       state_word "$(toml_state "$HOME/.codex/config.toml")" ;;
+    claude-app)
+      claude_apps | while IFS="$(printf '\t')" read -r dir label; do
+        [ -d "$dir" ] || continue
+        printf '%s: %s\n' "${dir##*/}" "$(state_word "$(json_state "$dir/claude_desktop_config.json")")"
+      done | awk 'NR > 1 { printf "; " } { printf "%s", $0 } END { print "" }' ;;
+    cursor)      state_word "$(json_state "$HOME/.cursor/mcp.json")" ;;
+    antigravity) state_word "$(json_state "$AG_CONFIG")" ;;
+  esac
+}
+app_title() {
+  case $1 in
+    claude-code) echo "Claude Code (CLI), every config" ;;
+    codex)       echo "Codex CLI + Codex in the ChatGPT app" ;;
+    claude-app)  echo "Claude app (Chat / Cowork)" ;;
+    cursor)      echo "Cursor (Grok Build)" ;;
+    antigravity) echo "Antigravity (the app)" ;;
+  esac
+}
 
-toolshelf: point each app at the shared server
-==============================================
+print_header() {
+  if $HTTP; then
+    cat <<EOF
+
+toolshelf: connect your apps to the shared server
+=================================================
   Server  http://127.0.0.1:$HTTP_PORT/mcp   (set up by ./install.sh --http)
   Token   $TOKEN_FILE
           The apps read it themselves: never paste it into any config.
-
-How the apps connect: Claude Code talks to the server directly. Every other
-app starts a small "bridge" (toolshelf --bridge) that passes its requests on
-to the server; the work itself happens in the one server.
-
-Do the steps for the apps you use, in any order. Lines indented by 4 spaces
-are what you copy or run.
 EOF
-  step "STEP 1  Claude Code: every config (the default, and myclaude's)"
+  else
+    cat <<EOF
+
+toolshelf: register it in your apps (one toolshelf per app session)
+===================================================================
+EOF
+  fi
+}
+
+print_menu() {
+  find_codex
+  print_header
+  pc="./install.sh --print-config"
+  if $HTTP; then pc="$pc --http"; fi
+  echo ""
+  printf '  %-12s %-38s %s\n' APP "" NOW
+  for a in $APP_NAMES; do
+    printf '  %-12s %-38s %s\n' "$a" "$(app_title "$a")" "$(app_state "$a")"
+  done
+  cat <<EOF
+
+Show the steps for the apps you want (one, several, or all):
+    $pc antigravity
+    $pc codex cursor
+    $pc all
+EOF
+}
+
+# --- The steps, one app at a time ---------------------------------------------
+# Each prints its own numbered step(s); N is the next step number.
+steps_claude_code() {
+  if ! $HTTP; then
+    step "STEP $N  Claude Code: every config (the default, and myclaude's)"
+    cat <<EOF
+Run, in this folder (registers both configs):
+    ./install.sh --register
+EOF
+    N=$((N + 1)); return 0
+  fi
+  step "STEP $N  Claude Code: every config (the default, and myclaude's)"
   cat <<EOF
 a) Run, in this folder:
     ./install.sh --http --register
@@ -421,8 +475,13 @@ b) Check (expect "Type: http" and "Status: ✔ Connected"):
 c) Start a new session and type /mcp: toolshelf is listed. Sessions already
    open keep their own copy of toolshelf until you restart them.
 EOF
-  step "STEP 2  Codex: the CLI and Codex in the ChatGPT app (one file for both)"
-  cat <<EOF
+  N=$((N + 1))
+}
+
+steps_codex() {
+  if $HTTP; then
+    step "STEP $N  Codex: the CLI and Codex in the ChatGPT app (one file for both)"
+    cat <<EOF
 a) Run (the first line may say there's nothing to remove; that's fine):
     $cx mcp remove toolshelf
     $cx mcp add toolshelf -- $(sq "$NODE_BIN/node") $(sq "$server") --bridge --client codex
@@ -441,19 +500,74 @@ c) Check: the args end with "--bridge --client codex", and there's no token
     $cx mcp get toolshelf
 d) Quit and reopen the ChatGPT app; start Codex CLI sessions again.
 EOF
-  claude_app_steps 3 bridge_entry claude-app
-  step "LAST STEP  Cursor (Grok Build)"
+  else
+    step "STEP $N  Codex: the CLI and Codex in the ChatGPT app"
+    cat <<EOF
+a) Run (the first line may say there's nothing to remove; that's fine):
+    $cx mcp remove toolshelf
+    $cx mcp add toolshelf --env $(sq "COMPONENTS=$COMPONENTS") --env $(sq "COMPONENTS_MANIFEST=$MANIFEST") -- $(sq "$NODE_BIN/node") $(sq "$server")
+b) Open ~/.codex/config.toml. At the end of the [mcp_servers.toolshelf] section
+   that a) wrote, add:
+    default_tools_approval_mode = "approve"
+   and right after that section, add this one:
+    [mcp_servers.toolshelf.tools.run]
+    approval_mode = "prompt"
+   Read-only tools then run without asking and run asks each time. Without
+   them Codex in the ChatGPT app refuses every toolshelf call. a) drops them:
+   add them again whenever you repeat a).
+c) Check:
+    $cx mcp get toolshelf
+d) Quit and reopen the ChatGPT app; start Codex CLI sessions again.
+EOF
+  fi
+  N=$((N + 1))
+}
+
+steps_claude_app() {
+  if $HTTP; then claude_app_steps "$N" bridge_entry claude-app; else claude_app_steps "$N" stdio_entry ""; fi
+  N=$((N + $(claude_apps | wc -l)))
+}
+
+# The app's entry: the bridge for the shared server, else its own toolshelf.
+app_entry() {  # CLIENT-LABEL
+  if $HTTP; then bridge_entry "$1"; else stdio_entry; fi
+}
+
+steps_cursor() {
+  step "STEP $N  Cursor (Grok Build)"
   cat <<EOF
 a) Quit the app. Open ~/.cursor/mcp.json. Inside "mcpServers": { … }, replace
    the "toolshelf" entry, or add it. If the file doesn't exist, create it as
    { "mcpServers": { <the entry> } }.
-$(bridge_entry cursor)
+$(app_entry cursor)
 b) Check:
 $(json_check "$HOME/.cursor/mcp.json")
 c) Open the app. If it asks whether to allow toolshelf, allow it.
 EOF
-  step "IF SOMETHING DOESN'T WORK"
+  N=$((N + 1))
+}
+
+steps_antigravity() {
+  step "STEP $N  Antigravity (the app)"
   cat <<EOF
+a) Quit the app (⌘Q). Open this file in an editor (it may be empty):
+    $AG_CONFIG
+   Inside "mcpServers": { … }, replace the "toolshelf" entry, or add it. If the
+   file is empty or missing, write { "mcpServers": { <the entry> } }.
+$(app_entry antigravity)
+b) Check:
+$(json_check "$AG_CONFIG")
+c) Open the app. In a new conversation, ask it to call toolshelf's
+   list_components. The app has no MCP screen to check it in. (The older
+   Antigravity IDE and the agy CLI keep their settings elsewhere.)
+EOF
+  N=$((N + 1))
+}
+
+print_footer() {
+  if $HTTP; then
+    step "IF SOMETHING DOESN'T WORK"
+    cat <<EOF
 Is the server answering? (expect {"status":"ok",…})
     curl -s --noproxy '*' http://127.0.0.1:$HTTP_PORT/health
 Its log:
@@ -463,13 +577,41 @@ Restart it (running calls finish first):
 Undo everything (back to one toolshelf per app session):
     ./install.sh --http-uninstall
     ./install.sh --register
-    ./install.sh --print-config
+    ./install.sh --print-config all
 Other ways to connect (the token in an app's config; not recommended):
 README.md, "Other ways to connect".
 EOF
+  else
+    cat <<EOF
+
+Old entries: remove any server that points at the retired MyComponentsMCP
+(Codex: $cx mcp list, then $cx mcp remove <name>; the apps: delete it from the JSON).
+EOF
+  fi
 }
+
+print_steps() {  # APP... (or all)
+  find_codex
+  server=$TARGET/dist/index.js
+  want=" $* "
+  case $want in *" all "*) want=" $APP_NAMES " ;; esac
+  print_header
+  echo "Lines indented by 4 spaces are what you copy or run."
+  N=1
+  for a in $APP_NAMES; do   # always in this order, whatever order they were asked in
+    case $want in
+      *" $a "*) case $a in
+                  claude-code) steps_claude_code ;; codex) steps_codex ;;
+                  claude-app) steps_claude_app ;; cursor) steps_cursor ;;
+                  antigravity) steps_antigravity ;;
+                esac ;;
+    esac
+  done
+  print_footer
+}
+
 if $PRINT_ONLY; then
-  if $HTTP; then print_config_http; else print_config; fi
+  if [ -z "$APPS" ]; then print_menu; else print_steps $APPS; fi
   exit 0
 fi
 if [ "$HTTP_ACTION" = restart ]; then
@@ -576,15 +718,19 @@ else
   echo "Register in Claude Code (once, or after changing the default node or paths): ./install.sh --register"
 fi
 
-# Other apps: by hand. Show how on the first install and when the node path changed.
+# Other apps: by hand. Show which are connected on the first install and when
+# the node path changed (every entry names that path); the steps are one
+# command away.
 pc=--print-config
 if $HTTP; then pc="--print-config --http"; fi
 if [ "$OLD_NODE" != "$NODE_BIN/node" ]; then
   echo ""
-  [ -n "$OLD_NODE" ] && echo "!!  The node path changed ($OLD_NODE → $NODE_BIN/node): re-register every app."
-  if $HTTP; then print_config_http; else print_config; fi
+  if [ -n "$OLD_NODE" ]; then
+    echo "!!  The node path changed ($OLD_NODE → $NODE_BIN/node): redo every app below, \"done\" ones too."
+  fi
+  print_menu
 else
-  echo "Other apps (Codex / ChatGPT, Claude app, Cursor): ./install.sh $pc"
+  echo "Other apps (Codex, Claude app, Cursor, Antigravity): ./install.sh $pc"
 fi
 
 echo "==> Done: toolshelf $REV is installed."
