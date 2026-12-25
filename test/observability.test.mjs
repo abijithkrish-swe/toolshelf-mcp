@@ -74,6 +74,8 @@ test("checkSelect: SELECT/WITH pass; writes, several statements, table functions
   assert.equal(O.checkSelect("SELECT 1"), undefined);
   assert.equal(O.checkSelect("  with a as (select 1) select * from a;"), undefined);
   assert.equal(O.checkSelect("SELECT 'insert into x' AS s"), undefined, "keywords inside strings are fine");
+  assert.equal(O.checkSelect("SELECT replaceRegexpOne(c, '^(\\\\s*cd\\\\s+\\\\S+\\\\s*(&&|;)\\\\s*)+', '') FROM t"), undefined, "a ; inside a string is fine");
+  assert.match(O.checkSelect("SELECT ';'; DROP TABLE x"), /one statement/);
   assert.equal(O.checkSelect("-- note\nSELECT count() FROM signoz_logs.distributed_logs_v2"), undefined);
   assert.match(O.checkSelect("DROP TABLE x"), /only SELECT/);
   assert.match(O.checkSelect("SELECT 1; DROP TABLE x"), /one statement/);

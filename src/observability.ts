@@ -112,8 +112,11 @@ const CH_TABLE_FUNCS = /\b(url|urlCluster|s3|s3Cluster|gcs|azureBlobStorage|hdfs
 export function checkSelect(sql: string): string | undefined {
   const s = sql.replace(/--[^\n]*/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ").trim().replace(/;\s*$/, "");
   if (!/^(select|with)\b/i.test(s)) return "only SELECT (or WITH … SELECT) queries are allowed";
-  if (s.includes(";")) return "only one statement is allowed";
-  if (/\b(insert|alter|drop|truncate|delete|update|create|rename|attach|detach|optimize|grant|revoke|kill|system|set)\b\s/i.test(s.replace(/'(?:[^'\\]|\\.)*'/g, "''")))
+  // Judge the statement without its string literals: a regex like '(&&|;)'
+  // or a value like 'drop' is data, not SQL.
+  const bare = s.replace(/'(?:[^'\\]|\\.)*'/g, "''");
+  if (bare.includes(";")) return "only one statement is allowed";
+  if (/\b(insert|alter|drop|truncate|delete|update|create|rename|attach|detach|optimize|grant|revoke|kill|system|set)\b\s/i.test(bare))
     return "the query contains a statement keyword that changes data or settings";
   if (CH_TABLE_FUNCS.test(s)) return "table functions that read files or the network aren't allowed";
   return undefined;
