@@ -31,6 +31,7 @@ import { REQUESTS_PATH, cliEnv, colimaMountInotify } from "./paths.js";
 import { loadInstructions } from "./instructions.js";
 import { commandName, flush, setClient, startSpan, type Span } from "./telemetry.js";
 import { staleNotice } from "./stale.js";
+import * as O from "./observability.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -574,6 +575,79 @@ server.tool(
       }],
     };
   },
+);
+
+// ---------------------------------------------------------------------------
+// Tools: telemetry_query, telemetry_schema, telemetry_config (observability.ts)
+// ---------------------------------------------------------------------------
+
+const backendArg = z.enum(["openobserve", "signoz"]).default("openobserve")
+  .describe("openobserve (the user's main store) or signoz (while it still runs)");
+async function obs(fn: () => Promise<string>): Promise<ToolResult> {
+  try {
+    return text(await fn());
+  } catch (err: unknown) {
+    return fail(err instanceof Error ? err.message : String(err));
+  }
+}
+
+server.tool(
+  "telemetry_query",
+  "Run one read-only SQL query on the user's telemetry (AI agents' usage, toolshelf runs). " +
+    "OpenObserve: DataFusion SQL; one stream per agent for logs and traces (\"claude\", \"codex\", \"cursor\", " +
+    "\"antigravity\", \"toolshelf\", \"other\"; quote names), one stream per metric (claude_code_cost_usage…); " +
+    "attribute dots become underscores; time column _timestamp (µs). Use telemetry_schema for fields. " +
+    "SigNoz: ClickHouse SQL on signoz_logs/signoz_traces/signoz_metrics. Returns rows as TSV.",
+  {
+    sql: z.string().describe("One SELECT (or WITH … SELECT) statement"),
+    backend: backendArg,
+    type: z.enum(["logs", "metrics", "traces"]).default("logs").describe("OpenObserve: the stream type queried"),
+    from: z.string().optional().describe("Start: -7d, -24h, -30m, now or an ISO date (default: 24 h before `to`)"),
+    to: z.string().optional().describe("End (default now)"),
+    limit: z.number().int().min(1).max(1000).default(100).describe("Max rows returned"),
+  },
+  async (a) => obs(async () => O.formatRows(await O.query(a))),
+);
+
+server.tool(
+  "telemetry_schema",
+  "OpenObserve: list the streams of a type, or one stream's fields and types.",
+  {
+    backend: backendArg,
+    type: z.enum(["logs", "metrics", "traces"]).default("logs"),
+    stream: z.string().optional().describe("A stream name for its fields; omit to list streams"),
+  },
+  async ({ backend, type, stream }) => obs(() => O.schema(backend, type, stream)),
+);
+
+server.tool(
+  "telemetry_config",
+  "List, read, or create/update dashboards and alerts in OpenObserve or SigNoz (e.g. to copy a dashboard " +
+    "the user built in one into the other). put creates one, or updates the one with the same title. " +
+    "Deleting isn't possible here: tell the user which one to delete in the UI.",
+  {
+    backend: backendArg,
+    kind: z.enum(["dashboard", "alert"]),
+    action: z.enum(["list", "get", "put"]),
+    id: z.string().optional().describe("For get: the id from list"),
+    definition: z.string().optional().describe("For put: the JSON definition as the backend stores it " +
+      "(OpenObserve dashboard: the v8 object with title and tabs; SigNoz: its dashboard data or rule)"),
+  },
+  async ({ backend, kind, action, id, definition }) => obs(async () => {
+    if (action === "list") {
+      const items = await O.list(backend, kind);
+      return items.length ? items.map((i) => `${i.id}\t${i.title}${i.extra ? `\t(${i.extra})` : ""}`).join("\n") : `No ${kind}s.`;
+    }
+    if (action === "get") {
+      if (!id) throw new O.ObsError("get needs an id (from list)");
+      return JSON.stringify(await O.get(backend, kind, id), null, 1);
+    }
+    if (!definition) throw new O.ObsError("put needs a definition (JSON)");
+    let def: unknown;
+    try { def = JSON.parse(definition); } catch (e) { throw new O.ObsError(`definition isn't valid JSON: ${e instanceof Error ? e.message : e}`); }
+    if (!def || typeof def !== "object" || Array.isArray(def)) throw new O.ObsError("definition must be a JSON object");
+    return O.put(backend, kind, def as Record<string, unknown>);
+  }),
 );
 
 // ---------------------------------------------------------------------------
