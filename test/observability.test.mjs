@@ -5,8 +5,8 @@ import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DIST, setupHome } from "./helpers.mjs";
 
@@ -165,6 +165,28 @@ test("SigNoz dashboards: listed and read on /api/v2; a UI link works as the id",
   const d = await O.get("signoz", "dashboard", "http://localhost:18080/dashboard/d-123456?relativeTime=1h");
   assert.equal(last().path, "/api/v2/dashboards/d-123456");
   assert.equal(d.data.title, "AI usage");
+});
+
+test("readDefinitionFile: a .json under home; never key folders, other types or outside home", () => {
+  const dir = mkdtempSync(join(homedir(), ".ts-def-test-"));
+  try {
+    const ok = join(dir, "dash.json");
+    writeFileSync(ok, '{"title":"x"}');
+    assert.equal(O.readDefinitionFile(ok), '{"title":"x"}');
+    assert.throws(() => O.readDefinitionFile("dash.json"), /absolute/);
+    writeFileSync(join(dir, "dash.txt"), "{}");
+    assert.throws(() => O.readDefinitionFile(join(dir, "dash.txt")), /\.json/);
+    assert.throws(() => O.readDefinitionFile(join(dir, "missing.json")), /no such file/);
+    const outside = join(tmpdir(), `ts-def-${process.pid}.json`);
+    writeFileSync(outside, "{}");
+    try { assert.throws(() => O.readDefinitionFile(outside), /home folder/); } finally { rmSync(outside, { force: true }); }
+    // a link from home into the key folder is followed and refused
+    const credDir = process.env.TOOLSHELF_CRED_DIR;
+    mkdirSync(credDir, { recursive: true });
+    writeFileSync(join(credDir, "k.json"), "{}");
+    symlinkSync(join(credDir, "k.json"), join(dir, "link.json"));
+    assert.throws(() => O.readDefinitionFile(join(dir, "link.json")), /holds keys|home folder/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("idFrom: links from either UI, or a bare id", () => {

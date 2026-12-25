@@ -19,8 +19,9 @@
 // URLs: TOOLSHELF_OO_URL (http://127.0.0.1:5080), TOOLSHELF_OO_ORG (default),
 //       TOOLSHELF_SIGNOZ_URL (http://127.0.0.1:18080).
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, extname, isAbsolute, join, relative } from "node:path";
 import { STATE_ROOT, XDG_CONFIG_HOME } from "./paths.js";
 
 export type Backend = "openobserve" | "signoz";
@@ -38,6 +39,31 @@ const ooOrg = () => process.env.TOOLSHELF_OO_ORG || "default";
 const szUrl = () => (process.env.TOOLSHELF_SIGNOZ_URL || "http://127.0.0.1:18080").replace(/\/+$/, "");
 
 export class ObsError extends Error {}
+
+const MAX_DEFINITION_BYTES = 4 * 1024 * 1024;
+
+/**
+ * A definition from a .json file under the home folder (e.g. a generated
+ * dashboard), so large ones don't pass through the conversation. Never from
+ * the folders that hold keys: what's read is sent to a backend, and a
+ * dashboard can be read back.
+ */
+export function readDefinitionFile(path: string): string {
+  if (!isAbsolute(path)) throw new ObsError("definition_file must be an absolute path");
+  let real: string;
+  try { real = realpathSync(path); } catch { throw new ObsError(`definition_file: no such file: ${path}`); }
+  const home = realpathSync(homedir());
+  const inside = (dir: string) => { const r = relative(dir, real); return r !== "" && !r.startsWith("..") && !isAbsolute(r); };
+  const keyDirs = [join(XDG_CONFIG_HOME, "secrets"), join(XDG_CONFIG_HOME, "toolshelf"), join(homedir(), ".ssh"), dirname(credFile("x"))]
+    .map((d) => { try { return realpathSync(d); } catch { return d; } });
+  if (!inside(home)) throw new ObsError("definition_file must be inside your home folder");
+  if (keyDirs.some(inside)) throw new ObsError("definition_file can't be in a folder that holds keys");
+  if (extname(real).toLowerCase() !== ".json") throw new ObsError("definition_file must be a .json file");
+  const st = statSync(real);
+  if (!st.isFile()) throw new ObsError("definition_file isn't a regular file");
+  if (st.size > MAX_DEFINITION_BYTES) throw new ObsError("definition_file is larger than 4 MB");
+  return readFileSync(real, "utf-8");
+}
 
 function readCred(backend: Backend): string {
   const file = credFile(backend === "openobserve" ? "openobserve-agents" : "signoz-key");

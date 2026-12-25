@@ -632,8 +632,10 @@ server.tool(
     id: z.string().optional().describe("For get: the id from list, or the dashboard's link from the UI"),
     definition: z.string().optional().describe("For put: the JSON definition as the backend stores it " +
       "(OpenObserve dashboard: the v8 object with title and tabs; SigNoz: its dashboard data or rule)"),
+    definition_file: z.string().optional().describe("For put, instead of definition: absolute path of a .json " +
+      "file with it (e.g. a generated dashboard), so large definitions don't pass through the conversation"),
   },
-  async ({ backend, kind, action, id, definition }) => obs(async () => {
+  async ({ backend, kind, action, id, definition, definition_file }) => obs(async () => {
     if (action === "list") {
       const items = await O.list(backend, kind);
       return items.length ? items.map((i) => `${i.id}\t${i.title}${i.extra ? `\t(${i.extra})` : ""}`).join("\n") : `No ${kind}s.`;
@@ -642,7 +644,11 @@ server.tool(
       if (!id) throw new O.ObsError("get needs an id (from list)");
       return JSON.stringify(await O.get(backend, kind, id), null, 1);
     }
-    if (!definition) throw new O.ObsError("put needs a definition (JSON)");
+    if (definition_file) {
+      if (definition) throw new O.ObsError("give definition or definition_file, not both");
+      definition = O.readDefinitionFile(definition_file);
+    }
+    if (!definition) throw new O.ObsError("put needs a definition (JSON) or a definition_file");
     let def: unknown;
     try { def = JSON.parse(definition); } catch (e) { throw new O.ObsError(`definition isn't valid JSON: ${e instanceof Error ? e.message : e}`); }
     if (!def || typeof def !== "object" || Array.isArray(def)) throw new O.ObsError("definition must be a JSON object");
