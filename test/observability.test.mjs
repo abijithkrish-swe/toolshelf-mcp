@@ -43,6 +43,9 @@ const fake = createServer(async (req, res) => {
     if (url.searchParams.get("hash") !== d.hash) return send(409, { message: "conflict" });
     d.v8 = JSON.parse(body); d.hash += "'"; return send(200, d);
   }
+  if (p === "/api/v2/dashboards" && req.method === "GET") return send(200, { status: "success", data: { dashboards: [{ id: "d-123456", data: { title: "AI usage" } }] } });
+  if (p === "/api/v2/dashboards/d-123456") return send(200, { status: "success", data: { id: "d-123456", data: { title: "AI usage", widgets: [] } } });
+  if (p === "/api/v1/dashboards") return send(200, { status: "success", data: [] });
   if (p === "/api/v1/rules") return send(200, { data: { rules } });
   if (p === "/api/v2/rules" && req.method === "POST") { rules.push({ id: "r1", ...JSON.parse(body) }); return send(200, { data: rules.at(-1) }); }
   if (p === "/api/v5/query_range") return send(200, { data: { data: { results: [{ rows: [{ data: { day: "2026-12-25", cost: 1.5 } }] }] } } });
@@ -153,6 +156,19 @@ test("put refuses a missing title and duplicate titles", async () => {
   dashboards.push({ version: 8, hash: "x", v8: { title: "AI usage", dashboardId: "9" } });
   await assert.rejects(O.put("openobserve", "dashboard", { title: "AI usage" }), /2 dashboards are titled/);
   dashboards = [];
+});
+
+test("SigNoz dashboards: listed and read on /api/v2; a UI link works as the id", async () => {
+  assert.deepEqual(await O.list("signoz", "dashboard"), [{ id: "d-123456", title: "AI usage" }]);
+  const d = await O.get("signoz", "dashboard", "http://localhost:18080/dashboard/d-123456?relativeTime=1h");
+  assert.equal(last().path, "/api/v2/dashboards/d-123456");
+  assert.equal(d.data.title, "AI usage");
+});
+
+test("idFrom: links from either UI, or a bare id", () => {
+  assert.equal(O.idFrom("http://localhost:18080/dashboard/019b-abcd-ef01"), "019b-abcd-ef01");
+  assert.equal(O.idFrom("http://localhost:5080/web/dashboards/view?org_identifier=default&dashboard=7542224844390137856"), "7542224844390137856");
+  assert.equal(O.idFrom(" 7542224844390137856 "), "7542224844390137856");
 });
 
 test("SigNoz alert put uses v2 rules and the alert name", async () => {

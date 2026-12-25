@@ -204,6 +204,21 @@ export async function schema(backend: Backend, type: StreamType = "logs", stream
 
 interface Item { id: string; title: string; extra?: string }
 
+/** A SigNoz list reply: { data: [...] }, { data: { dashboards|items|list: [...] } } or [...]. */
+function szRows(d: unknown): Record<string, unknown>[] {
+  const pick = (v: unknown): Record<string, unknown>[] | undefined => (Array.isArray(v) ? (v as Record<string, unknown>[]) : undefined);
+  const o = (d ?? {}) as Record<string, unknown>;
+  const data = (o.data ?? {}) as Record<string, unknown>;
+  return pick(d) ?? pick(o.data) ?? pick(data.dashboards) ?? pick(data.items) ?? pick(data.list) ?? pick(o.dashboards) ?? [];
+}
+
+/** A dashboard id, or a SigNoz/OpenObserve UI link containing one. */
+export function idFrom(s: string): string {
+  const t = s.trim();
+  const m = /\/dashboards?\/([A-Za-z0-9-]{6,})/.exec(t) ?? /[?&]dashboard=([A-Za-z0-9-]{6,})/.exec(t);
+  return m ? m[1] : t;
+}
+
 /** OpenObserve wraps a dashboard as { v8: {...}, version, hash }. */
 function ooDash(d: Record<string, unknown>): { body: Record<string, unknown>; hash?: string } {
   const v = typeof d.version === "number" ? d.version : 8;
@@ -225,8 +240,23 @@ export async function list(backend: Backend, kind: Kind): Promise<Item[]> {
       return (d.list ?? []).map((x) => ({ id: String(x.alert_id ?? x.id ?? ""), title: String(x.name ?? ""), extra: x.enabled === false ? "disabled" : undefined }));
     }
     if (kind === "dashboard") {
-      const d = (await call(backend, "GET", `${szUrl()}/api/v1/dashboards`)) as { data?: Record<string, unknown>[] };
-      return (d.data ?? []).map((x) => ({ id: String(x.id ?? x.uuid ?? ""), title: String((x.data as Record<string, unknown> | undefined)?.title ?? x.title ?? "") }));
+      // SigNoz 0.149 keeps dashboards on /api/v2 (its UI reads, creates and
+      // saves there); v1 answers with an empty list. The list's shape isn't
+      // documented, so read the common ones.
+      let rows: Record<string, unknown>[] = [];
+      for (const path of ["/api/v2/dashboards", "/api/v1/dashboards"]) {
+        try {
+          rows = szRows(await call(backend, "GET", `${szUrl()}${path}`));
+        } catch (err) {
+          if (err instanceof ObsError && /HTTP (404|405)/.test(err.message)) continue;
+          throw err;
+        }
+        if (rows.length) break;
+      }
+      return rows.map((x) => {
+        const inner = (x.data ?? x.spec ?? {}) as Record<string, unknown>;
+        return { id: String(x.id ?? x.uuid ?? ""), title: String(inner.title ?? (inner.display as Record<string, unknown> | undefined)?.name ?? x.title ?? x.name ?? "") };
+      });
     }
     const d = (await call(backend, "GET", `${szUrl()}/api/v1/rules`)) as { data?: { rules?: Record<string, unknown>[] } };
     return (d.data?.rules ?? []).map((x) => ({ id: String(x.id ?? ""), title: String(x.alert ?? x.name ?? ""), extra: x.disabled ? "disabled" : undefined }));
@@ -234,14 +264,15 @@ export async function list(backend: Backend, kind: Kind): Promise<Item[]> {
 }
 
 /** The definition, as the backend stores it (OpenObserve dashboards: the inner v8 object). */
-export async function get(backend: Backend, kind: Kind, id: string): Promise<unknown> {
+export async function get(backend: Backend, kind: Kind, idOrLink: string): Promise<unknown> {
+  const id = idFrom(idOrLink);
   return logged({ backend, action: "get", kind, id }, async () => {
     if (backend === "openobserve") {
       if (kind === "dashboard") return ooDash((await call(backend, "GET", `${ooUrl()}/api/${ooOrg()}/dashboards/${encodeURIComponent(id)}`)) as Record<string, unknown>).body;
       return call(backend, "GET", `${ooUrl()}/api/v2/${ooOrg()}/alerts/${encodeURIComponent(id)}`);
     }
     const d = (await call(backend, "GET", kind === "dashboard"
-      ? `${szUrl()}/api/v1/dashboards/${encodeURIComponent(id)}`
+      ? `${szUrl()}/api/v2/dashboards/${encodeURIComponent(id)}`
       : `${szUrl()}/api/v1/rules/${encodeURIComponent(id)}`)) as { data?: unknown };
     return d.data ?? d;
   });
@@ -281,8 +312,8 @@ export async function put(backend: Backend, kind: Kind, def: Record<string, unkn
       return `updated alert "${title}" (${id})`;
     }
     if (kind === "dashboard") {
-      if (!id) { await call(backend, "POST", `${szUrl()}/api/v1/dashboards`, def); return `created dashboard "${title}"`; }
-      await call(backend, "PUT", `${szUrl()}/api/v1/dashboards/${encodeURIComponent(id)}`, def);
+      if (!id) { await call(backend, "POST", `${szUrl()}/api/v2/dashboards`, def); return `created dashboard "${title}"`; }
+      await call(backend, "PUT", `${szUrl()}/api/v2/dashboards/${encodeURIComponent(id)}`, def);
       return `updated dashboard "${title}" (${id})`;
     }
     if (!id) { await call(backend, "POST", `${szUrl()}/api/v2/rules`, def); return `created alert "${title}"`; }

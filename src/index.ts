@@ -629,7 +629,7 @@ server.tool(
     backend: backendArg,
     kind: z.enum(["dashboard", "alert"]),
     action: z.enum(["list", "get", "put"]),
-    id: z.string().optional().describe("For get: the id from list"),
+    id: z.string().optional().describe("For get: the id from list, or the dashboard's link from the UI"),
     definition: z.string().optional().describe("For put: the JSON definition as the backend stores it " +
       "(OpenObserve dashboard: the v8 object with title and tabs; SigNoz: its dashboard data or rule)"),
   },
